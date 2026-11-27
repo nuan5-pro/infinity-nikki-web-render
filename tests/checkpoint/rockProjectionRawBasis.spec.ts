@@ -87,6 +87,32 @@ describe('original projection raw basis bake', () => {
 		};
 		expect(() => assertRockProjectionRawCarriers(geometry)).toThrow(/native-ID/);
 	});
+	it('accepts the 3.0 shader pair and native IDs in its full LOD, not just the primitive', () => {
+		const geometry = fixture();
+		const proof = geometry.userData.ueProjectionRawBasisProof;
+		const current = {
+			resourceHash: '825f1235c1457db82acb4b3b81b93dff632fac38',
+			vsHash: '4517df1e664008106fd9b78ded0753d96bb672c9',
+			psHash: 'b00e6f897f4eb64811714c72b86f521e299a8dbd',
+		};
+		Object.assign(proof, current, { sourceVertexCount: 4 });
+		proof.transport = {
+			contract: 'rock-projection-lossless-oriented-native-id-tuples-1',
+			vertices: 1,
+			nativeIDs: [3],
+			sourceTuplesMatched: true,
+			orientedTrianglesMatched: true,
+			simplification: 'weld-reorder-only',
+			normalSHA256: proof.normalSHA256,
+			tangentSHA256: proof.tangentSHA256,
+		};
+
+		expect(() => assertRockProjectionRawCarriers(geometry, current)).not.toThrow();
+		expect(() => assertRockProjectionRawCarriers(geometry, null)).toThrow(/programs differ/);
+		expect(() => transformRockProjectionRawBasis(geometry, new Matrix4())).not.toThrow();
+		geometry.userData.ueProjectionRawBasisProof.psHash = 'f41ec5846b94e1a29be2e8295c44dbd70f3a0949';
+		expect(() => assertRockProjectionRawCarriers(geometry, current)).toThrow(/source\/frame/);
+	});
 	it('transports the complete existing root mirror/Y/X frame, keeping the original proof immutable', () => {
 		const geometry = fixture();
 		const original = { ...geometry.userData.ueProjectionRawBasisProof };

@@ -1,7 +1,20 @@
-import type { BufferGeometry, Material } from 'three';
+import { Float32BufferAttribute, type BufferGeometry, type Material } from 'three';
 import type { FurnitureJewel } from './jewelShader.js';
 
 export const JEWEL_HEIGHT_ATTRIBUTE = '_jewel_object_height';
+
+export function restoreJewelFPP23OpalHeight(geometry: BufferGeometry): void {
+	const position = geometry.getAttribute('position');
+	if (!position || position.itemSize !== 3 || !position.count) throw new Error('[ModelManager] Opal requires original local POSITION');
+
+	// CUE exports UE Z centimeters as glTF Y meters. Keep the scalar before
+	// the furniture assembler bakes placement or merges other primitives.
+	const height = new Float32Array(position.count);
+	for (let i = 0; i < height.length; i++) height[i] = position.getY(i) * 100;
+	if (!height.every(Number.isFinite)) throw new Error('[ModelManager] Opal local height must be finite');
+
+	geometry.setAttribute(JEWEL_HEIGHT_ATTRIBUTE, new Float32BufferAttribute(height, 1));
+}
 
 /** Resolve the producer's per-primitive proof before transforms or union padding. */
 export function restoreJewelGeometryProof(geometry: BufferGeometry, material: Material, jewel: Pick<FurnitureJewel, 'opal'>): void {

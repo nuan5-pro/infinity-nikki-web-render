@@ -22,8 +22,10 @@ describe('environment lighting weights', () => {
 			expect(irradiance.indexOf('if ( editorEnvironmentDiffuseWeight == 0.0 ) return vec3( 0.0 );')).toBeGreaterThan(0);
 			expect(irradiance.indexOf('return vec3( 0.0 );')).toBeLessThan(irradiance.indexOf('textureCubeUV('));
 			expect(irradiance).toContain('return PI * envMapColor.rgb * envMapIntensity * editorEnvironmentDiffuseWeight;');
+			expect(irradiance).not.toContain('editorEnvironmentGround');
 			expect(fragment).toContain('textureCubeUV( envMap, envMapRotation * reflectVec, roughness )');
 			expect(fragment).toContain('return envMapColor.rgb * envMapIntensity * editorEnvironmentSpecularTint;');
+			expect(fragment).toContain('groundWeight * localRadiance');
 		} finally {
 			material.dispose();
 		}
@@ -50,11 +52,20 @@ describe('environment lighting weights', () => {
 			material.onBeforeCompile(shader as never, renderer);
 			expect(shader.uniforms.editorEnvironmentDiffuseWeight!.value).toBe(0);
 			setEnvironmentDiffuseWeight(renderer, 0.6);
-			setEnvironmentReflection(renderer, [1, 2, 3], [4, 5, 6]);
+			setEnvironmentReflection(renderer, [1, 2, 3], [4, 5, 6], [1, 1, 1], [0.1, 0.2, 0.3]);
 			expect(shader.uniforms.editorEnvironmentDiffuseWeight!.value).toBe(0.6);
 			expect(shader.uniforms.editorEnvironmentSpecularTint!.value).toMatchObject(
 				water ? { r: 4, g: 5, b: 6 } : { r: 1, g: 2, b: 3 },
 			);
+			const ground = shader.uniforms.editorEnvironmentGround;
+			if (water) {
+				expect(ground).toBeUndefined();
+				expect(shader.fragmentShader).not.toContain('editorEnvironmentGround');
+			} else {
+				expect(ground!.value).toMatchObject({ r: 0.1, g: 0.2, b: 0.3 });
+				setEnvironmentReflection(renderer, [1, 1, 1], [1, 1, 1]);
+				expect(ground!.value).toMatchObject({ r: 0, g: 0, b: 0 });
+			}
 			expect(applyEnvironmentLighting(material)).toBe(material);
 			expect(material.onBeforeCompile).toBe(compile);
 			expect(material.customProgramCacheKey()).toBe(key);

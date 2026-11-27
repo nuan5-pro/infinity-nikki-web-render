@@ -64,7 +64,9 @@ function rawConsumers(source: string): string {
 			.replace(new RegExp(`\\b${name}\\b`, 'g'), 'float(nuanPaperCustomData)');
 	}
 
-	return source.replace(/foliageCycleParams\.w/g, 'float(nuanPaperCustomData)');
+	return source.replace(/foliageCycleParams\.w/g, 'float(nuanPaperCustomData)')
+		.replace(/uniform\s+float\s+(?:surfaceAtlasRaw|scenePaletteRaw)\s*;/g, '')
+		.replace(/\b(?:surfaceAtlasRaw|scenePaletteRaw)\b/g, 'float(nuanPaperCustomData & 255u)');
 }
 
 export function installPaperMaterial(material: Material): void {
@@ -73,8 +75,10 @@ export function installPaperMaterial(material: Material): void {
 	const inputs = material.userData.textureInputs as Record<string, { paperLayer?: string }> | undefined;
 	const surface = readFurnitureSurfaceExtra(material.userData.surfaceExtra)?.core ??
 		readFurnitureSurface(material.userData.surface);
+	const scenePalette = !!material.userData.scene?.relief?.paletteWidth;
 	if (!Object.values(inputs ?? {}).some((input) => input.paperLayer) &&
-			!surface?.homeUv && !material.userData.foliage?.home && !material.userData.editorPreview?.gradient) return;
+			!surface?.homeUv && !surface?.diffuseAtlas && !scenePalette &&
+			!material.userData.foliage?.home && !material.userData.editorPreview?.gradient) return;
 
 	const uniforms = { texture: { value: null }, stride: { value: 0 } };
 	owners.set(material, uniforms);
@@ -123,7 +127,7 @@ nuanPaperCustomDataBytes = nuanEncodePaperCustomData(nuanPaperCustomData);`);
 		shader.fragmentShader = paperCustomDataFragment + '\n' + fragment;
 	};
 
-	const signature = JSON.stringify([Object.entries(inputs ?? {}).map(([role, input]) => [role, input.paperLayer]), surface?.tintDyeParams, !!surface?.homeUv, !!material.userData.foliage?.home]);
+	const signature = JSON.stringify([Object.entries(inputs ?? {}).map(([role, input]) => [role, input.paperLayer]), surface?.tintDyeParams, !!surface?.homeUv, !!surface?.diffuseAtlas, !!material.userData.foliage?.home, scenePalette]);
 	material.customProgramCacheKey = () => `${key}:paper-custom-data-2:${signature}`;
 	material.needsUpdate = true;
 }

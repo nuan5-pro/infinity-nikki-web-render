@@ -14,6 +14,7 @@ import {
 	Vector4,
 	type Texture,
 } from 'three';
+import { nativeSpecular } from '../nativeSpecular.js';
 import { characterJewelNativeMath } from '../jewel/characterJewelSource.js';
 import { nativeWorldFrameGLSL } from '../nativeWorldFrame.js';
 
@@ -305,9 +306,7 @@ vDBWorld=dbCenter.xyz;vDBUV01=vec4(uv,diamondUV1);vDBUV23=diamondUV23;vDBLocalCM
 			.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance=dbEmission;')
 			.replace(
 				'#include <lights_physical_fragment>',
-				`#include <lights_physical_fragment>
-material.specularColor=vec3(.08*dbSpecular);
-material.specularColorBlended=mix(material.specularColor,diffuseColor.rgb,metalnessFactor);`,
+				nativeSpecular('dbSpecular'),
 			);
 	};
 	material.customProgramCacheKey = () => 'diamond-billboard-current:static-source-v1';

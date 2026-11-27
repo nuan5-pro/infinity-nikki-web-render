@@ -15,6 +15,7 @@ import {
 	Vector4,
 	type Texture,
 } from 'three';
+import { nativeSpecular } from '../nativeSpecular.js';
 import { nativeWorldFrameGLSL } from '../nativeWorldFrame.js';
 import { intStaticMeshCurrentMath } from './intStaticMeshCurrentSource.js';
 
@@ -505,8 +506,7 @@ vISSign=-intStaticNativeTangent.w*sign(determinant(mat3(isWorld)));vISUV=vec4(uv
 			.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance=isEmission;')
 			.replace(
 				'#include <lights_physical_fragment>',
-				`#include <lights_physical_fragment>
-material.specularColor=vec3(.08*isSpecular);material.specularColorBlended=mix(material.specularColor,diffuseColor.rgb,metalnessFactor);`,
+				nativeSpecular('isSpecular'),
 			)
 			.replace('#include <aomap_fragment>', 'reflectedLight.indirectDiffuse*=isAO;');
 	};

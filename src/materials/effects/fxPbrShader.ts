@@ -10,6 +10,7 @@ import {
 	Vector3,
 	type Texture,
 } from 'three';
+import { nativeSpecular } from '../nativeSpecular.js';
 
 export interface FurnitureFXPBR {
 	family: 'common-fx-pbr';
@@ -130,10 +131,7 @@ vec3 mapN = vec3(fxNormal * fxNormalIntensity, sqrt(max(1.0 - dot(fxNormal, fxNo
 			)
 			.replace(
 				'#include <lights_physical_fragment>',
-				ShaderChunk.lights_physical_fragment.replace(
-					'material.specularColor = vec3( 0.04 );',
-					'material.specularColor = vec3(0.08 * clamp(fxPacked.b * fxSpecular, 0.0, 1.0));',
-				),
+				nativeSpecular('fxPacked.b * fxSpecular'),
 			);
 	};
 	material.customProgramCacheKey = () => 'common-fx-pbr-v1';

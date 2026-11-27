@@ -230,7 +230,7 @@ export class FurnitureAssetStore {
 					let family: ShadingFamily | undefined;
 					if (material.userData.foliage) family = 'foliage';
 					else if (material.userData.layered) family = 'layered';
-					else if (material.userData.surface || material.userData.surfaceExtra) family = 'surface';
+					else if (material.userData.surface || material.userData.surfaceExtra || material.userData.miscSurface) family = 'surface';
 					if (family) applyShadingQuality(material, this.display.shadingQuality ?? 'original', family);
 				}
 				return { config, data, releaseStaging: () => resources.releaseStaging(), dispose };

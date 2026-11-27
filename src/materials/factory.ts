@@ -18,6 +18,9 @@ import { applyHomeSurfaceFeatures } from './surface/homeSurfaceFeatures.js';
 import { applyTriplanarHbcShader } from './surface/triplanarHbcShader.js';
 import { applySurfaceExtraShader, readFurnitureSurfaceExtra } from './surface/surfaceExtraShader.js';
 import { createGlassMaterial, readFurnitureGlass } from './glass/glassShader.js';
+import { createGameplayGlassMaterial, readFurnitureGameplayGlass } from './glass/gameplayGlassShader.js';
+import { createGameplayEyeMaterial, readFurnitureGameplayEye } from './surface/gameplayEyeShader.js';
+import { applyMiscSurfaceShader, readFurnitureMiscSurface } from './surface/miscSurfaceShader.js';
 import { createIceStaticMaterial, readFurnitureIceStatic } from './glass/iceShader.js';
 import { createStainedGlassStaticMaterial, readFurnitureStainedGlassStatic } from './glass/stainedGlassShader.js';
 import { createJewelMaterial, readFurnitureJewel } from './jewel/jewelShader.js';
@@ -53,6 +56,9 @@ import { createFoliageMaterial, readFurnitureFoliage } from './foliage/foliageSh
 import { applyFoliageNormals } from './foliage/foliageNormals.js';
 import { applyFoliageTransmission } from './foliage/foliageTransmission.js';
 import { createEffectMaterial, readFurnitureEffect } from './effects/effectShader.js';
+import { createEffectNeonMaterial } from './effects/effectNeonShader.js';
+import { createEffectDrippingMaterial } from './effects/effectDrippingShader.js';
+import { createEffectDiamondMaterial } from './effects/effectDiamondShader.js';
 import { createSceneMaterial, readFurnitureScene } from './sceneShader.js';
 import { createFoamMaterial, readFurnitureFoam } from './effects/foamShader.js';
 import { createClothMaterial, readFurnitureCloth } from './cloth/clothShader.js';
@@ -355,9 +361,11 @@ async function resolveMaterialTextures({
 
 /** Bind material-owned samplers before selecting the native shader. */
 function createModelMaterial(textures: ResolvedMaterialTextures, source: Material): Material {
-	// Cabinet owns its source-role clones and native sampling contracts. Avoid
-	// cloning every input twice through the generic textureInputs wrapper.
+	// These families create their own sampler clones from the decoded role textures.
 	if (
+		source.userData.gameplayGlass ||
+		source.userData.gameplayEye ||
+		source.userData.miscSurface ||
 		source.userData.clothStaticCore ||
 		source.userData.iceStatic ||
 		source.userData.stainedGlassStatic ||
@@ -481,7 +489,33 @@ function readLightmassBody(value: unknown): LightmassBody | null {
 	return c;
 }
 
+function applySourceIdentity(material: Material, source: Material): Material {
+	material.name = source.name;
+	material.userData = { ...source.userData, ...material.userData };
+	material.visible = source.visible;
+	material.depthTest = source.depthTest;
+	material.colorWrite = source.colorWrite;
+	material.toneMapped = source.toneMapped;
+	return material;
+}
+
 function createModelMaterialFromInputs(textures: ResolvedMaterialTextures, source: Material): Material {
+	const gameplayGlass = readFurnitureGameplayGlass(source.userData.gameplayGlass);
+	if (source.userData.gameplayGlass && !gameplayGlass) throw new Error(`[ModelManager] ${source.name}: invalid GameplayGlass contract`);
+	if (gameplayGlass) return applySourceIdentity(createGameplayGlassMaterial(gameplayGlass, textures.slots), source);
+
+	const gameplayEye = readFurnitureGameplayEye(source.userData.gameplayEye);
+	if (source.userData.gameplayEye && !gameplayEye) throw new Error(`[ModelManager] ${source.name}: invalid GameplayEye contract`);
+	if (gameplayEye) return applySourceIdentity(createGameplayEyeMaterial(gameplayEye, textures.slots), source);
+
+	const miscSurface = readFurnitureMiscSurface(source.userData.miscSurface);
+	if (source.userData.miscSurface && !miscSurface) throw new Error(`[ModelManager] ${source.name}: invalid MiscSurface contract`);
+	if (miscSurface) {
+		const material = new MeshStandardMaterial();
+		applyMiscSurfaceShader(material, miscSurface, textures.slots);
+		return applySourceIdentity(material, source);
+	}
+
 	const crystalPreview = readFurnitureCrystalPreview(source.userData.crystalPreview);
 	if (source.userData.crystalPreview && !crystalPreview) throw new Error(`[ModelManager] ${source.name}: invalid CrystalPreview contract`);
 
@@ -821,8 +855,8 @@ function createModelMaterialFromInputs(textures: ResolvedMaterialTextures, sourc
 		copyMaterialPresentation(material, source);
 		material.color.setRGB(1, 1, 1);
 		material.opacity = 1;
-		material.transparent = false;
-		material.depthWrite = true;
+		material.transparent = jewel.blend === 'translucent';
+		material.depthWrite = !material.transparent;
 		material.alphaTest = jewel.blend === 'masked' ? jewel.alphaCutoff : 0;
 		return material;
 	}
@@ -907,13 +941,57 @@ function createModelMaterialFromInputs(textures: ResolvedMaterialTextures, sourc
 	if (scene) {
 		if (!textures.diffuse || !textures.normal || !textures.orm) throw new Error(`[ModelManager] ${source.name}: captured scene core requires D/N/O textures`);
 
-		return createSceneMaterial(scene, textures.diffuse, textures.normal, textures.orm, source, textures.tint, textures.slots.N1 ?? null);
+		return createSceneMaterial(scene, textures.diffuse, textures.normal, textures.orm, source, textures.tint, textures.slots.N1 ?? null, textures.slots);
 	}
 
 	const effect = readFurnitureEffect(source.userData.effect);
 	if (source.userData.effect && !effect) throw new Error(`[ModelManager] ${source.name}: invalid Effect contract`);
 
 	if (effect) {
+		if (effect.dripping) {
+			const material = createEffectDrippingMaterial(effect.dripping, textures.slots);
+			copyMaterialPresentation(material, source);
+			material.color.setRGB(1, 1, 1);
+			material.opacity = 1;
+			material.transparent = true;
+			material.alphaTest = 0;
+			material.depthWrite = false;
+			material.forceSinglePass = true;
+			return material;
+		}
+		if (effect.fakePbr) {
+			const material = new MeshBasicMaterial();
+			copyMaterialPresentation(material, source);
+			material.color.setRGB(...effect.fakePbr.color);
+			material.opacity = 1;
+			material.transparent = false;
+			material.alphaTest = 0;
+			material.depthWrite = true;
+			return material;
+		}
+		if (effect.diamond) {
+			const material = createEffectDiamondMaterial(effect.diamond, textures.slots);
+			copyMaterialPresentation(material, source);
+			material.userData.effect = effect;
+			material.color.setRGB(1, 1, 1);
+			material.opacity = 1;
+			material.vertexColors = false;
+			material.transparent = false;
+			material.alphaTest = 0.3333;
+			material.depthWrite = true;
+			return material;
+		}
+		if (effect.neon) {
+			const material = createEffectNeonMaterial(effect.neon, textures.slots);
+			copyMaterialPresentation(material, source);
+			material.userData.effect = effect;
+			material.color.setRGB(1, 1, 1);
+			material.vertexColors = false;
+			material.transparent = false;
+			material.alphaTest = 0;
+			material.depthWrite = true;
+			return material;
+		}
 		const material = createEffectMaterial(
 			effect,
 			textures.diffuse,
@@ -995,7 +1073,7 @@ function createModelMaterialFromInputs(textures: ResolvedMaterialTextures, sourc
 
 	if (glass) {
 		const material = createGlassMaterial(glass, textures.diffuse, textures.orm);
-		copyMaterialPresentation(material, source);
+		copyMaterialPresentation(material, source, material.premultipliedAlpha || source.premultipliedAlpha);
 		material.color.setRGB(...glass.color);
 		material.opacity =
 			glass.colorMode === 'stained-window-preview'
@@ -1077,7 +1155,7 @@ function createModelMaterialFromInputs(textures: ResolvedMaterialTextures, sourc
 				textures.slots.O1 ?? null,
 			);
 		else {
-			applySurfaceShader(mat, surface, textures.orm, textures.tint);
+			applySurfaceShader(mat, surface, textures.orm, textures.tint, textures.slots.D1);
 			applyHomeSurfaceFeatures(mat, surface, textures.slots.N1 ?? null, 0);
 		}
 	} else if (readTextureInputs(source.userData)?.T?.usage === 'palette') {
@@ -1101,7 +1179,7 @@ function createModelMaterialFromInputs(textures: ResolvedMaterialTextures, sourc
 	return applyFoliageNormals(mat);
 }
 
-function copyMaterialPresentation(target: Material, source: Material): void {
+function copyMaterialPresentation(target: Material, source: Material, premultipliedAlpha = source.premultipliedAlpha): void {
 	target.name = source.name;
 	target.userData = { ...source.userData };
 	target.side = source.side;
@@ -1112,7 +1190,7 @@ function copyMaterialPresentation(target: Material, source: Material): void {
 	target.depthTest = source.depthTest;
 	target.colorWrite = source.colorWrite;
 	target.toneMapped = source.toneMapped;
-	target.premultipliedAlpha = source.premultipliedAlpha;
+	target.premultipliedAlpha = premultipliedAlpha;
 	target.blending = source.blending;
 	target.visible = source.visible;
 
@@ -1172,6 +1250,9 @@ export async function buildDefaultPlainMaterial(sourceMat: Material, baseName: s
 	}
 
 	const hasProfile = [
+		'gameplayGlass',
+		'gameplayEye',
+		'miscSurface',
 		'clothStaticCore',
 		'liquidVolumeStatic',
 		'iceStatic',

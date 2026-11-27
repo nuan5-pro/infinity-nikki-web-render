@@ -8,6 +8,7 @@ import {
 	type MeshStandardMaterial,
 	type Texture,
 } from 'three';
+import { nativeSpecular } from '../nativeSpecular.js';
 import type { FurnitureSurface } from '../surface/surfaceShader.js';
 import { translucentLaceNormalSigns } from './translucentLaceShader.js';
 
@@ -150,10 +151,7 @@ hbcEmissionResult *= mix(vec3(1.0),hbcTinted,hbcEmissionParams.x)*hbcEmissionPar
 			)
 			.replace(
 				'#include <lights_physical_fragment>',
-				ShaderChunk.lights_physical_fragment.replace(
-					'material.specularColor = vec3( 0.04 );',
-					'material.specularColor = vec3(0.08*clamp(hbcSpecular,0.0,1.0));',
-				),
+				nativeSpecular('hbcSpecular'),
 			);
 	};
 	material.customProgramCacheKey = () => 'source_translucent_hbc_v1_no_glint';

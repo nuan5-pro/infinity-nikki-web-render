@@ -231,6 +231,7 @@ export function readFurnitureGlass(value: unknown): FurnitureGlass | null {
  */
 export function createGlassMaterial(glass: FurnitureGlass, diffuse: Texture | null, orm: Texture | null): MeshBasicMaterial {
 	const opaqueHome = glass.colorMode === 'stained-home-opaque';
+	const transmitsScene = glass.colorMode === 'scene' && glass.baseBlend < 1;
 	if (opaqueHome && (!diffuse || !orm || !glass.stainedHome)) throw new Error(
 		'[ModelManager][Glass] opaque stained Home requires its two captured colour textures and UV core',
 	);
@@ -261,6 +262,7 @@ export function createGlassMaterial(glass: FurnitureGlass, diffuse: Texture | nu
 				: Math.max(0, Math.min(1, glass.opacity)),
 		depthWrite: opaqueHome,
 		forceSinglePass: true,
+		premultipliedAlpha: transmitsScene,
 	});
 	material.color.setRGB(...glass.color);
 	material.userData.glass = glass;
@@ -309,7 +311,7 @@ ${
   diffuseColor.rgb * glassRoughness * glassRoughnessDarken, 0.0, 1.0)), diffuseColor.rgb, glassBaseBlend);`
 		: ''
 }
-// Captured P*Q structure, with scene colour and reflection cube terms set to zero.
+// Local colour only. The straight-through scene component uses destination blending.
 vec3 glassColor = diffuseColor.rgb * glassQ;
 glassColor *= 1.0 - (1.0 - glassPacked.r) * glassAoIntensity;
 #ifdef USE_MAP
@@ -495,7 +497,17 @@ diffuseColor.a = clamp(${alpha}, 0.0, 1.0);`,
 			// Removing the built-in sample keeps the entire core at two texture reads.
 			shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', '');
 		}
+		if (transmitsScene) {
+			// Keep surface colour, emission and highlights weighted by the authored coverage.
+			// Only the remaining background weight changes: (1 - A) + A * transmission.
+			shader.fragmentShader = shader.fragmentShader.replace(
+				'#include <premultiplied_alpha_fragment>',
+				`#include <premultiplied_alpha_fragment>
+float glassTransmission = (1.0 - glassBaseBlend) * (1.0 - glassFresnel);
+gl_FragColor.a *= 1.0 - glassTransmission;`,
+			);
+		}
 	};
-	material.customProgramCacheKey = () => `furniture_glass_v5_${glass.colorMode}_${!!packedMap}_${!!glass.diffuseBC5}`;
+	material.customProgramCacheKey = () => `furniture_glass_v6_${glass.colorMode}_${!!packedMap}_${!!glass.diffuseBC5}_${transmitsScene}`;
 	return material;
 }

@@ -11,8 +11,10 @@ import {
 	type BufferGeometry,
 	type InstancedMesh,
 	type Material,
+	type Object3D,
 	type Texture,
 } from 'three';
+import { nativeSpecular } from '../nativeSpecular.js';
 import type { FurnitureLayered, LayeredRole } from './layeredShader.js';
 import {
 	rockProjectionEditorCore,
@@ -70,6 +72,7 @@ export function createRockProjectionEditorMaterial(
 ): MeshStandardMaterial {
 	const editor = config.projection?.editor;
 	if (!validRockProjectionEditor(editor)) throw new Error('[RockProjectionEditor] exact editor contract missing');
+	const maskDetailOnTop = editor.program?.psHash !== '43a34282f28e6d6dc9ba3a87f35ab8343e7d66e5';
 
 	const collection = createRockProjectionCollectionTexture(editor.collection.payload);
 	const owned: Partial<Record<LayeredRole, Texture>> = {};
@@ -144,19 +147,23 @@ export function createRockProjectionEditorMaterial(
 		BufferGeometry,
 		{ proof: object; normalVersion: number; tangentVersion: number }
 	>();
+	const checkedFrames = new WeakMap<Object3D, { world: Matrix4; instances: number; version: number }>();
+	const frame = new Matrix4();
 	material.onBeforeRender = (renderer, _scene, _camera, geometry, object) => {
-		assertRockProjectionDrawFrame(object.matrixWorld);
-
-		const instanced = object as InstancedMesh;
-		if (instanced.isInstancedMesh) {
-			const instance = new Matrix4();
-			for (let index = 0; index < instanced.count; index++) {
-				instanced.getMatrixAt(index, instance);
-				assertRockProjectionDrawFrame(new Matrix4().multiplyMatrices(object.matrixWorld, instance));
-			}
-		}
-
 		if ('isBatchedMesh' in object && object.isBatchedMesh) throw new Error('[RockProjectionEditor] batching frame has no reviewed actual-draw proof');
+		const instanced = object as InstancedMesh;
+		const instances = instanced.isInstancedMesh ? instanced.count : 0;
+		const version = instanced.isInstancedMesh ? instanced.instanceMatrix.version : 0;
+		const oldFrame = checkedFrames.get(object);
+		if (!oldFrame || oldFrame.instances !== instances || oldFrame.version !== version || !oldFrame.world.equals(object.matrixWorld)) {
+			assertRockProjectionDrawFrame(object.matrixWorld);
+			for (let index = 0; index < instances; index++) {
+				instanced.getMatrixAt(index, frame);
+				assertRockProjectionDrawFrame(frame.premultiply(object.matrixWorld));
+			}
+
+			checkedFrames.set(object, { world: object.matrixWorld.clone(), instances, version });
+		}
 
 		const proof = geometry.userData.ueProjectionRawBasisProof;
 		const count = geometry.getAttribute('position')?.count;
@@ -194,7 +201,7 @@ export function createRockProjectionEditorMaterial(
 			previous.normalVersion !== normalVersion ||
 			previous.tangentVersion !== tangentVersion
 		) {
-			assertRockProjectionRawCarriers(geometry);
+			assertRockProjectionRawCarriers(geometry, editor.program ?? null);
 			checked.set(geometry, { proof, normalVersion, tangentVersion });
 		}
 
@@ -258,7 +265,7 @@ vLayerColor = ueLayerColor;`,
 			)
 			.replace(
 				'#include <map_fragment>',
-				`float layeredSpecularValue = 0.5;\n${rockProjectionEditorCore(sample)}\ndiffuseColor.a = 1.0;`,
+				`float layeredSpecularValue = 0.5;\n${rockProjectionEditorCore(sample, maskDetailOnTop)}\ndiffuseColor.a = 1.0;`,
 			)
 			.replace('#include <roughnessmap_fragment>', 'float roughnessFactor = layeredRoughness;')
 			.replace('#include <metalnessmap_fragment>', 'float metalnessFactor = layeredMetal;')
@@ -276,10 +283,7 @@ vLayerColor = ueLayerColor;`,
 			.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance = layeredEmission;')
 			.replace(
 				'#include <lights_physical_fragment>',
-				ShaderChunk.lights_physical_fragment.replace(
-					'material.specularColor = vec3( 0.04 );',
-					'material.specularColor = vec3(0.08 * clamp(layeredSpecularValue, 0.0, 1.0));',
-				),
+				nativeSpecular('layeredSpecularValue'),
 			);
 	};
 	// Only inlined constants and array slices change generated shader source;
@@ -291,6 +295,6 @@ vLayerColor = ueLayerColor;`,
 			config.textures[role]?.slice ?? null,
 		]),
 	);
-	material.customProgramCacheKey = () => `furniture_rock_projection_editor_v5_native_world_${samplingKey}`;
+	material.customProgramCacheKey = () => `furniture_rock_projection_editor_v5_native_world_${maskDetailOnTop}_${samplingKey}`;
 	return material;
 }

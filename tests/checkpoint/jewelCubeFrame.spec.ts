@@ -77,4 +77,39 @@ describe('jewel panorama final world frame', () => {
 		material.dispose();
 		source.dispose();
 	});
+
+	it('keeps both distinct crystal emission layers in one pass and coalesces identical samples', () => {
+		const config: FurnitureJewel = {
+			family: 'opaque-crystal-cube',
+			requiredUv: [0],
+			alphaMode: 'constant',
+			blend: 'opaque',
+			alphaCutoff: 0,
+			scalars: {},
+			colors: { EmissiveTexTiling: [0.5, 0.5, 0, 0] },
+			textures: {},
+		};
+		const shared = createJewelMaterial(config, {});
+		const split = createJewelMaterial({
+			...config, colors: { ...config.colors, EmissiveTexTiling_2: [1, 1, 0, 0] },
+		}, {});
+		const compile = (material: typeof shared) => {
+			const shader = {
+				vertexShader: ShaderLib.basic.vertexShader,
+				fragmentShader: ShaderLib.basic.fragmentShader,
+				uniforms: {},
+			};
+			material.onBeforeCompile(shader, {} as WebGLRenderer);
+			return shader.fragmentShader;
+		};
+
+		expect(compile(shared).match(/texture2D\(jewelT,emissionUV/g)).toHaveLength(1);
+		const fragment = compile(split);
+		expect(fragment.match(/texture2D\(jewelT,emissionUV/g)).toHaveLength(2);
+		expect(fragment).toContain('emissionUV*jEmissiveTexTiling_2.xy+flowOffset');
+		expect(split.forceSinglePass).toBe(true);
+		expect(split.customProgramCacheKey()).not.toBe(shared.customProgramCacheKey());
+		split.dispose();
+		shared.dispose();
+	});
 });

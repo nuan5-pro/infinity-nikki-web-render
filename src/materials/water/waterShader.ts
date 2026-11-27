@@ -19,6 +19,7 @@ import {
 	type Texture,
 } from 'three';
 import { materialTime } from '../../runtime/materialClock.js';
+import { getEditorMaterialPreviewContext } from '../jewel/characterJewelPreview.js';
 import {
 	readWaterCaustics,
 	readWaterCommon,
@@ -62,7 +63,8 @@ export interface FurnitureWater {
 		| 'glint'
 		| 'small-prop'
 		| 'special-trans'
-		| 'flowing-liquid';
+		| 'flowing-liquid'
+		| 'flowing-liquid-surface';
 	absorption: [number, number, number];
 	scattering: [number, number, number];
 	proxyDepth: number;
@@ -95,6 +97,13 @@ export interface FurnitureWater {
 	caustics?: WaterCaustics;
 	slw?: WaterSLW;
 	slwStatic?: WaterSLWStatic;
+	flowSurface?: {
+		geometry: [number, number, number, number];
+		pattern: [number, number, number, number];
+		highlight: [number, number, number];
+		starColor: [number, number, number];
+		highlightRange: [number, number];
+	};
 }
 
 interface WaterNature {
@@ -133,8 +142,22 @@ export function readFurnitureWater(value: unknown): FurnitureWater | null {
 			'small-prop',
 			'special-trans',
 			'flowing-liquid',
+			'flowing-liquid-surface',
 		].includes(String(config.core))
 	) return null;
+
+	if (config.core === 'flowing-liquid-surface' || config.flowSurface !== undefined) {
+		if (config.core !== 'flowing-liquid-surface' || config.family !== 'flow-water' ||
+			!config.flowSurface || typeof config.flowSurface !== 'object') return null;
+
+		const flow = config.flowSurface as Record<string, unknown>;
+		for (const [key, size] of Object.entries({ geometry: 4, pattern: 4, highlight: 3, starColor: 3, highlightRange: 2 })) {
+			const array = flow[key];
+			if (!Array.isArray(array) || array.length !== size || !array.every(Number.isFinite)) return null;
+		}
+		const [low, high] = flow.highlightRange as [number, number];
+		if (high <= low) return null;
+	}
 
 	for (const key of ['textureSRGB', 'textureMipmaps']) {
 		const flags = config[key];
@@ -264,6 +287,9 @@ export function createWaterMaterial(
 	if (config.nature && (!diffuse || !normal || !packed || !tint)) throw new Error('Nature water requires its four captured emission resources');
 	if (config.common && (!normal || !packed || !tint)) throw new Error('Common water requires its captured wave and caustics resources');
 	if (config.caustics && !caustics) throw new Error('Nature caustics requires its independent captured atlas');
+	const flowSurface = config.flowSurface;
+	if (flowSurface && (!diffuse || !normal || !packed || !tint || !caustics))
+		throw new Error('Opaque flowing liquid requires its five source resources');
 	if (config.slw && (!normal || !packed)) throw new Error('SLW water requires both captured wave normal resources');
 	if (config.slwStatic && (!packed || (config.slwStatic.base && !normal))) throw new Error('Static SLW requires its actual captured wave normal resources');
 	if (config.slwStatic?.mode === 'detail' && normal) throw new Error('Detail-only SLW has no source base normal sampler');
@@ -287,14 +313,14 @@ export function createWaterMaterial(
 		// transfer/filter settings and can still serve other material families.
 		const owned = texture.clone();
 		const srgb = slot === 5 ? false : slot === 4 ? true : config.textureSRGB[slot];
-		const mipmaps = slot === 5 ? true : slot === 4 ? false : config.textureMipmaps[slot]!;
+		const mipmaps = slot === 5 ? true : slot === 4 ? !!flowSurface : config.textureMipmaps[slot]!;
 		owned.colorSpace = srgb ? SRGBColorSpace : NoColorSpace;
 		owned.magFilter = LinearFilter;
 		owned.minFilter = mipmaps ? LinearMipmapLinearFilter : LinearFilter;
 		// The one-mip Glint Base_Tex must stay one-mip. Other native chains are
 		// regenerated from exported mip zero: deliberately not original-mip parity.
 		owned.generateMipmaps = mipmaps;
-		if (config.nature || config.common || waveTBN) {
+		if (config.nature || config.common || waveTBN || flowSurface) {
 			owned.wrapS = RepeatWrapping;
 			owned.wrapT = RepeatWrapping;
 		}
@@ -309,9 +335,9 @@ export function createWaterMaterial(
 		normalScale: new Vector2(config.normalStrength, config.normalStrength),
 		roughness: config.roughness,
 		metalness: config.metalness,
-		transparent: true,
+		transparent: !flowSurface,
 		opacity: 1,
-		depthWrite: false,
+		depthWrite: !!flowSurface,
 		alphaTest: 0,
 		// X6FX exports straight RGB plus separate coverage. Preserve the source
 		// additive destination factor instead of darkening B with ordinary alpha.
@@ -359,7 +385,7 @@ export function createWaterMaterial(
 	material.userData.water = config;
 
 	const unlitCore = ['x6fx', 'small-prop', 'flowing-liquid'].includes(config.core);
-	const opticalCore = !unlitCore && config.core !== 'default';
+	const opticalCore = !flowSurface && !unlitCore && config.core !== 'default';
 	const singleLayer = opticalCore && config.family === 'single-layer-water';
 	const commonLit = config.core === 'common-trans';
 	let sampleCore = '';
@@ -390,9 +416,14 @@ diffuseColor.rgb = clamp(waterSample.rgb * diffuseColor.rgb, 0.0, 1.0)
 	}
 
 	const waterObjectCenter = { value: new Vector3() };
+	const flowLight = { value: new Vector3(0, 0, 1) };
 	const checkedSLWGeometry = new WeakSet<BufferGeometry>();
-	material.onBeforeRender = (renderer, _scene, _camera, geometry, _object, group) => {
+	material.onBeforeRender = (renderer, scene, camera, geometry, _object, group) => {
 		waterTime.value = materialTime(renderer);
+		if (flowSurface) {
+			const lighting = getEditorMaterialPreviewContext(renderer, scene).lighting();
+			flowLight.value.fromArray(lighting.primaryDirection).transformDirection(camera.matrixWorldInverse);
+		}
 		if (waveTBN && !checkedSLWGeometry.has(geometry)) {
 			assertWaterSLWGeometry(geometry);
 			checkedSLWGeometry.add(geometry);
@@ -415,6 +446,17 @@ diffuseColor.rgb = clamp(waterSample.rgb * diffuseColor.rgb, 0.0, 1.0)
 	};
 	material.onBeforeCompile = (shader) => {
 		shader.uniforms.waterSceneUnits = { value: 1 };
+		if (flowSurface) {
+			shader.uniforms.waterFlowMap = { value: textures[2] };
+			shader.uniforms.waterFlowStars = { value: textures[3] };
+			shader.uniforms.waterFlowHeight = { value: textures[4] };
+			shader.uniforms.waterFlowGeometry = { value: new Vector4(...flowSurface.geometry) };
+			shader.uniforms.waterFlowPattern = { value: new Vector4(...flowSurface.pattern) };
+			shader.uniforms.waterFlowHighlight = { value: new Vector3(...flowSurface.highlight) };
+			shader.uniforms.waterFlowStarColor = { value: new Vector3(...flowSurface.starColor) };
+			shader.uniforms.waterFlowHighlightRange = { value: new Vector2(...flowSurface.highlightRange) };
+			shader.uniforms.waterFlowKey = flowLight;
+		}
 
 		const depth = config.opticalDepth;
 		shader.uniforms.waterDepthEdge = {
@@ -534,13 +576,15 @@ varying float vWaterSLWBitangentSign;`
 		: ''
 }
 varying vec2 vWaterUv;
-varying vec2 vWaterNormalUv;`,
+varying vec2 vWaterNormalUv;
+${flowSurface ? 'varying vec2 vWaterFlowUV;' : ''}`,
 			)
 			.replace(
 				'#include <begin_vertex>',
 				`#include <begin_vertex>
 vWaterUv = (uv + waterFlow * waterTime) * waterUv.xy + waterUv.zw;
-vWaterNormalUv = (uv + waterNormalFlow * waterTime) * waterNormalUv.xy + waterNormalUv.zw;`,
+vWaterNormalUv = (uv + waterNormalFlow * waterTime) * waterNormalUv.xy + waterNormalUv.zw;
+${flowSurface ? 'vWaterFlowUV = uv;' : ''}`,
 			);
 		if (worldSampling) {
 			shader.vertexShader = shader.vertexShader.replace(
@@ -637,13 +681,28 @@ float waterSafePow(float value, float power) {
 }
 ${singleLayer ? waterPhaseShader : ''}
 varying vec2 vWaterUv;
-varying vec2 vWaterNormalUv;`,
+varying vec2 vWaterNormalUv;
+${flowSurface ? `
+varying vec2 vWaterFlowUV;
+uniform sampler2D waterFlowMap, waterFlowStars, waterFlowHeight;
+uniform vec4 waterFlowGeometry, waterFlowPattern, waterNormalUv;
+uniform vec3 waterFlowHighlight, waterFlowStarColor, waterFlowKey;
+uniform vec2 waterFlowHighlightRange;` : ''}`,
 			)
 			.replace(
 				'#include <map_fragment>',
 				`
 vec4 waterSample = vec4(1.0);
-${ShaderChunk.map_fragment.split('vMapUv').join('vWaterUv').replace('diffuseColor *= sampledDiffuseColor;', 'waterSample = sampledDiffuseColor;')}
+${flowSurface ? `
+vec2 waterDistort = (texture2D(waterFlowMap, vWaterFlowUV * waterFlowGeometry.x).rg * 2.0 - 1.0) * waterFlowGeometry.y;
+float waterHeight = texture2D(waterFlowHeight, vWaterFlowUV * waterFlowGeometry.z).b;
+vec3 waterEye = isOrthographic ? vec3(0,0,1) : normalize(vViewPosition);
+vec2 waterPaintUv = vWaterUv + waterDistort * .5 - waterEye.xy * (waterHeight * waterFlowGeometry.w);
+waterSample = texture2D(map, waterPaintUv);
+vec4 waterStars = texture2D(waterFlowStars, vWaterFlowUV * waterFlowPattern.x);
+float waterFlash = clamp((abs(cos(waterStars.a * 6.2831853)) - waterFlowPattern.z) / max(1.0 - waterFlowPattern.z, .0001), 0.0, 1.0);
+float waterGrain = fract(cos(dot(vWaterFlowUV, vec2(12.083533,38.036007))*6.2831853)*50000.0) * .3 + waterFlowPattern.w;`
+	: ShaderChunk.map_fragment.split('vMapUv').join('vWaterUv').replace('diffuseColor *= sampledDiffuseColor;', 'waterSample = sampledDiffuseColor;')}
 float waterSourceAlpha = 1.0;
 ${sampleCore}
 vec3 waterRawColor = diffuseColor.rgb;`,
@@ -659,7 +718,7 @@ vec3 waterRawColor = diffuseColor.rgb;`,
 					.join('vWaterNormalUv')
 					.replace(
 						'vec3 mapN = texture2D( normalMap, vWaterNormalUv ).xyz * 2.0 - 1.0;',
-						`vec2 waterRG = texture2D(normalMap, vWaterNormalUv).rg * 2.0 - 1.0;
+						`vec2 waterRG = texture2D(normalMap, ${flowSurface ? 'vWaterNormalUv + waterDistort * (.5 * waterNormalUv.xy)' : 'vWaterNormalUv'}).rg * 2.0 - 1.0;
 vec3 mapN = vec3(waterRG, sqrt(max(1.0 - dot(waterRG, waterRG), 0.0)));`,
 					)
 					.replace(
@@ -668,6 +727,7 @@ vec3 mapN = vec3(waterRG, sqrt(max(1.0 - dot(waterRG, waterRG), 0.0)));`,
 ${
 	config.core === 'x6fx' ||
 	config.core === 'flowing-liquid' ||
+	!!flowSurface ||
 	config.core === 'special-trans' ||
 	config.core === 'slw-base-wave'
 		? `
@@ -712,8 +772,19 @@ mat3 waterSourceTBN = mat3(vWaterSLWTangentUE, -cross(vWaterSLWNormalUE, vWaterS
 vec3 waterNormalUE = waterNatureWaveNormal(vWaterWorldCm, waterCameraUE, waterSourceTBN, waterTime);
 normal = normalize(mat3(viewMatrix) * vec3(waterNormalUE.x, -waterNormalUE.y, waterNormalUE.z));
 `
-								: ''),
+								: '') +
+					(flowSurface ? `
+vec3 waterHalf = waterFlowKey + waterEye;
+float waterFacing = clamp(dot(normal, waterHalf) * inversesqrt(max(dot(waterHalf, waterHalf), 1e-8)), 0.0, 1.0);
+vec3 waterNoise = clamp((waterSample.rgb * waterFacing - waterFlowHighlightRange.x) /
+  (waterFlowHighlightRange.y - waterFlowHighlightRange.x), 0.0, 1.0);
+vec3 waterFlowEmission = waterSample.rgb * waterSample.a * waterEmissive +
+  waterFlowHighlight * waterNoise * waterGrain + waterStars.rgb * waterFlowStarColor * waterFlash * waterFacing;
+diffuseColor.rgb = clamp(diffuseColor.rgb * waterSample.rgb * mix(waterFacing, 1.0, waterFlowPattern.y), 0.0, 1.0);
+waterRawColor = diffuseColor.rgb;` : ''),
 			)
+			.replace('#include <emissivemap_fragment>',
+				flowSurface ? '#include <emissivemap_fragment>\ntotalEmissiveRadiance += waterFlowEmission;' : '#include <emissivemap_fragment>')
 			.replace(
 				'#include <lights_physical_fragment>',
 				`#include <lights_physical_fragment>
@@ -838,7 +909,9 @@ vec3 waterPremultiplied = waterEmission + waterResidual + waterReflection + wate
 waterPremultiplied *= vColor.rgb;
 #endif
 outgoingLight = waterCoverage > 0.0 ? waterPremultiplied / waterCoverage : vec3(0.0);`
-		: unlitCore
+		: flowSurface
+			? ''
+			: unlitCore
 			? 'outgoingLight = diffuseColor.rgb;'
 			: `
 // Uncaptured water has an independent finite PBR fallback, not a zero-coefficient

@@ -16,6 +16,39 @@ export const ROCK_PROJECTION_RAW_ATTRIBUTES = [
 	ROCK_PROJECTION_RAW_TANGENT,
 ];
 
+export interface RockProjectionProgram {
+	resourceHash: string;
+	vsHash: string;
+	psHash: string;
+}
+
+const legacyProgram: RockProjectionProgram = {
+	resourceHash: 'F995C1A9D8EF92BF8D321F8D4CB583345F07EF76',
+	vsHash: 'e9875171a52e64fc0f751ea40bd4596ef2edf947',
+	psHash: 'f41ec5846b94e1a29be2e8295c44dbd70f3a0949',
+};
+
+const currentPrograms: RockProjectionProgram[] = [
+	{
+		resourceHash: '825f1235c1457db82acb4b3b81b93dff632fac38',
+		vsHash: '4517df1e664008106fd9b78ded0753d96bb672c9',
+		psHash: 'b00e6f897f4eb64811714c72b86f521e299a8dbd',
+	},
+	{
+		resourceHash: 'ecf2451df8ccbc9de5885509b815345ac78054d8',
+		vsHash: '4517df1e664008106fd9b78ded0753d96bb672c9',
+		psHash: '43a34282f28e6d6dc9ba3a87f35ab8343e7d66e5',
+	},
+];
+
+export function sameRockProjectionProgram(a: RockProjectionProgram, b: RockProjectionProgram): boolean {
+	return a.resourceHash === b.resourceHash && a.vsHash === b.vsHash && a.psHash === b.psHash;
+}
+
+export function validRockProjectionEditorProgram(value: RockProjectionProgram): boolean {
+	return !!value && currentPrograms.some((program) => sameRockProjectionProgram(value, program));
+}
+
 export function rockProjectionCarrierSHA256(attribute: BufferAttribute | InterleavedBufferAttribute): string {
 	const bytes = new Uint8Array(attribute.count * attribute.itemSize * 4);
 	const view = new DataView(bytes.buffer);
@@ -31,9 +64,28 @@ export function rockProjectionCarrierSHA256(attribute: BufferAttribute | Interle
 	return rockProjectionBytesSHA256(bytes);
 }
 
-export function assertRockProjectionRawCarriers(geometry: BufferGeometry): void {
+export function assertRockProjectionRawCarriers(geometry: BufferGeometry, materialProgram?: RockProjectionProgram | null): void {
 	const proof = geometry.userData.ueProjectionRawBasisProof;
 	const count = geometry.getAttribute('position')?.count;
+	const originalCount = proof?.sourceVertexCount ?? proof?.vertices;
+	const legacy = proof?.resourceHash === legacyProgram.resourceHash &&
+		proof.vsHash === legacyProgram.vsHash && (proof.psHash === undefined || proof.psHash === legacyProgram.psHash);
+	const current = validRockProjectionEditorProgram(proof);
+	if (
+		!proof ||
+		proof.contract !== 'rock-projection-vm-raw-basis-1' ||
+		proof.coordinateTransform !== 'CUE Gltf.SwapYZ(position*0.01f)' ||
+		proof.sourceNativeIndex !== '_UE_VERTEX_INDEX' ||
+		proof.decode !== 'archive-snorm8-vs-cross-cross-no-normalize' ||
+		(!legacy && !current) ||
+		(current && (!Number.isInteger(proof.sourceVertexCount) || proof.sourceVertexCount <= 0)) ||
+		!/^[a-f0-9]{64}$/.test(proof.rawSHA256 ?? '') ||
+		(proof.bakeParity !== 1 && proof.bakeParity !== -1)
+	) throw new Error('[RockProjectionEditor] original raw basis source/frame proof missing');
+	if (materialProgram === null ? !legacy : materialProgram && !sameRockProjectionProgram(proof, materialProgram)) {
+		throw new Error('[RockProjectionEditor] material and geometry programs differ');
+	}
+
 	const decoded = proof?.transport;
 	const preview = proof?.previewTransport;
 	if (
@@ -49,7 +101,7 @@ export function assertRockProjectionRawCarriers(geometry: BufferGeometry): void 
 					typeof value !== 'number' ||
 					!Number.isInteger(value) ||
 					value < 0 ||
-					value >= proof.vertices,
+					value >= originalCount,
 			))
 	) throw new Error('[RockProjectionEditor] decoded source tuple/native-ID transport invalid');
 	if (
@@ -125,18 +177,6 @@ export function transformRockProjectionRawBasis(geometry: BufferGeometry, matrix
 	) throw new Error('[RockProjectionEditor] incomplete original raw basis carriers');
 
 	const proof = geometry.userData.ueProjectionRawBasisProof;
-	if (
-		!proof ||
-		proof.contract !== 'rock-projection-vm-raw-basis-1' ||
-		proof.coordinateTransform !== 'CUE Gltf.SwapYZ(position*0.01f)' ||
-		proof.sourceNativeIndex !== '_UE_VERTEX_INDEX' ||
-		proof.decode !== 'archive-snorm8-vs-cross-cross-no-normalize' ||
-		proof.resourceHash !== 'F995C1A9D8EF92BF8D321F8D4CB583345F07EF76' ||
-		proof.vsHash !== 'e9875171a52e64fc0f751ea40bd4596ef2edf947' ||
-		!/^[a-f0-9]{64}$/.test(proof.rawSHA256 ?? '') ||
-		(proof.bakeParity !== 1 && proof.bakeParity !== -1)
-	) throw new Error('[RockProjectionEditor] original raw basis source/frame proof missing');
-
 	const e = matrix.elements;
 	if (
 		e.some((value) => !Number.isFinite(value)) ||

@@ -3,6 +3,7 @@ import { ShaderLib, Texture } from 'three';
 import slw from './fixtures/waterSLWFountain.json';
 import {
 	createWaterMaterial,
+	readFurnitureWater,
 	type FurnitureWater,
 } from '../../src/materials/water/waterShader.js';
 
@@ -40,6 +41,35 @@ export function legacyWaterConfig(): FurnitureWater {
 }
 
 describe('legacy water program isolation', () => {
+	it('retains an opaque depth-writing liquid surface with one painted colour sample', () => {
+		const config: FurnitureWater = {
+			...legacyWaterConfig(),
+			family: 'flow-water',
+			core: 'flowing-liquid-surface',
+			flowSurface: {
+				geometry: [2, 0.05, 1, 0.01],
+				pattern: [3, 1, 0, 0.04],
+				highlight: [0.5, 0.2, 0.6],
+				starColor: [1, 5, 10],
+				highlightRange: [0.7, 1],
+			},
+		};
+		const texture = new Texture();
+		expect(readFurnitureWater(config)).toBe(config);
+		expect(() => createWaterMaterial(config, texture, texture)).toThrow('five source resources');
+		const material = createWaterMaterial(config, texture, texture, undefined, texture, texture, texture);
+		const shader = { uniforms: {}, vertexShader: ShaderLib.standard.vertexShader, fragmentShader: ShaderLib.standard.fragmentShader };
+		material.onBeforeCompile(shader as Parameters<typeof material.onBeforeCompile>[0], undefined as never);
+		expect(material.transparent).toBe(false);
+		expect(material.depthWrite).toBe(true);
+		expect(material.forceSinglePass).toBe(true);
+		expect(shader.fragmentShader.match(/texture2D\(map,/g)).toHaveLength(1);
+		expect(shader.fragmentShader).toContain('totalEmissiveRadiance += waterFlowEmission;');
+		expect(shader.fragmentShader).not.toMatch(/waterSceneDepth|waterSceneColor|waterOpticalPath/);
+		material.dispose();
+		texture.dispose();
+	});
+
 	it('keeps source wave families isolated and all preview variants capture-free', () => {
 		const texture = new Texture();
 

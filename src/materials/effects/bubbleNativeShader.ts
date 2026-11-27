@@ -29,12 +29,17 @@ interface BubbleTexture {
 export interface FurnitureBubbleNative {
 	uniforms: [number, number, number, number][];
 	textures: Record<string, BubbleTexture>;
+	secondary?: { uv: [number, number, number, number]; saturation: number };
 }
 
-const roles: Record<string, string> = {
+export const EFFECT_UV1_ATTRIBUTE = 'effectUv1';
+
+const roles = {
 	D: 'T_Bubble_D', O: 'T_BubbleSpec', T: 'T_BubbleWarp',
 	O1: 'T_Parallax_LineRM', D1: 'T_Parallax_Line', D2: 'Glint_Texture', O2: 'Glint_Mask', S: 'T_Bubble_HDR',
 };
+const { O2: _glintMask, ...sharedRoles } = roles;
+const secondaryRoles = { ...sharedRoles, D2: 'T_Bubble_D_2U' };
 
 export function readBubbleNative(value: unknown): FurnitureBubbleNative | null {
 	if (!value || typeof value !== 'object') return null;
@@ -46,7 +51,10 @@ export function readBubbleNative(value: unknown): FurnitureBubbleNative | null {
 		!p.textures || typeof p.textures !== 'object'
 	) return null;
 
-	for (const [role, key] of Object.entries(roles)) {
+	if (p.secondary !== undefined && (!p.secondary ||
+		!Array.isArray(p.secondary.uv) || p.secondary.uv.length !== 4 || !p.secondary.uv.every(Number.isFinite) ||
+		!Number.isFinite(p.secondary.saturation))) return null;
+	for (const [role, key] of Object.entries(p.secondary ? secondaryRoles : roles)) {
 		const t = p.textures[role];
 		if (
 			!t || t.parameter !== key || t.cube !== (role === 'S') ||
@@ -60,7 +68,7 @@ export function readBubbleNative(value: unknown): FurnitureBubbleNative | null {
 	const u = p.uniforms;
 	if (
 		u[1]![0] < 1 || u[1]![1] < u[1]![0] || u[1]![1] > 64 ||
-		u[2]![3] === u[3]![0] || u[8]![0] >= 1 || u[10]![3] <= 0 ||
+		(!p.secondary && u[2]![3] === u[3]![0]) || u[8]![0] >= 1 || u[10]![3] <= 0 ||
 		u[12]![1] === u[12]![2] ||
 		u[14]!.some((v, i) => v !== (i === 0 ? 1 : 0)) || u[15]![2] !== 0 ||
 		u[7]!.some((v) => v < 0) ||
@@ -83,6 +91,7 @@ vec3 bubblePow3(vec3 value, float exponent) {
   return vec3(bubblePow(value.x,exponent),bubblePow(value.y,exponent),bubblePow(value.z,exponent));
 }
 float bubbleSmooth(float low, float high, float value) {
+  if(high==low) return value>high?1.0:0.0;
   float t=clamp((value-low)/(high-low),0.0,1.0);
   return t*t*(3.0-2.0*t);
 }
@@ -111,7 +120,7 @@ vec3 bubbleCube(vec3 viewDirection) {
 
 // PS 50a2f77: source sample channels and operation order. The host material clock
 // owns demand-mode freezing; light/TOD come from the actual editor scene.
-const colorCore = /* glsl */ `
+const colorCore = (secondary: boolean) => /* glsl */ `
 {
 vec3 view=isOrthographic?vec3(0,0,1):normalize(-vBubblePosition);
 vec3 normal=normalize(vBubbleNormal);
@@ -122,12 +131,13 @@ float edge=1.0-facing;
 // Native ray march starts at height one and includes the two terminal steps.
 vec2 lineUv=vBubbleUv*bubbleMaterial[0].z+bubbleTime*bubbleMaterial[0].xy;
 float steps=mix(bubbleMaterial[1].y,bubbleMaterial[1].x,min(abs(tangentView.z),1.0));
-vec2 ray=-tangentView.xy/tangentView.z*bubbleMaterial[0].w;
+float rayZ=(tangentView.z < 0.0 ? -1.0 : 1.0) * max(abs(tangentView.z), 0.001);
+vec2 ray=-tangentView.xy/rayZ*bubbleMaterial[0].w;
 vec2 delta=ray/steps;
 vec2 offset=vec2(0.0);
 float depth=1.0,previousDepth=1.0,previousHeight=1.0;
 vec2 lineDx=dFdx(lineUv),lineDy=dFdy(lineUv);
-for(int i=0;i<66;i++) {
+for(int i=0;i<${secondary ? 10 : 66};i++) {
   if(float(i)>=floor(steps)+2.0) break;
   float height=textureGrad(bubbleO1,lineUv+offset,lineDx,lineDy).r;
   if(depth<height) {
@@ -146,6 +156,7 @@ float warp=texture2D(bubbleT,vBubbleUv+bubbleTime*bubbleMaterial[5].yz).r*bubble
 vec2 diffuseUv=vBubbleUv+vec2(warp)+vec2(-normal.x,normal.y)*bubbleMaterial[6].x*bubblePow(edge,bubbleMaterial[7].z)+
   bubbleTime*vec2(bubbleMaterial[4].w,bubbleMaterial[5].x);
 vec4 base=texture2D(bubbleD,diffuseUv);
+${secondary ? 'base.rgb*=texture2D(bubbleD2,vBubbleUv1*bubbleSecondaryUv.xy+bubbleSecondaryUv.zw).rgb;' : ''}
 float smoke=bubbleSmooth(bubbleMaterial[8].x,1.0,facing);
 vec3 color=mix(bubbleMaterial[10].xyz,bubbleMaterial[9].yzw,bubblePow(edge,bubbleMaterial[7].x));
 vec2 specUv=vec2(0.5)-normal.xy*bubbleMaterial[10].w;
@@ -157,6 +168,7 @@ rgb+=bubbleSmooth(bubbleMaterial[12].z,bubbleMaterial[12].y,edgeLight)*bubbleMat
 float day=bubbleSmooth(3.5,5.0,bubbleTimeOfDay)-bubbleSmooth(20.0,22.0,bubbleTimeOfDay);
 rgb*=mix(bubbleMaterial[13].w,1.0,day);
 
+${secondary ? 'rgb=bubbleAdjustSaturation(rgb,bubbleSaturation);' : `
 vec2 glintUv=vBubbleUv*bubbleMaterial[15].w;
 vec2 heightOffset=(bubbleMaterial[16].y-0.5)*bubbleMaterial[16].x*tangentView.xy;
 vec3 nativeCamera=furnitureNativeWorld(cameraPosition);
@@ -177,21 +189,36 @@ float specLobe=bubblePow(mix(halfFacing,1.0-halfFacing,bubbleMaterial[20].w),bub
 float viewLobe=bubblePow(clamp(tangentView.z,0.0,1.0),bubbleMaterial[21].z);
 float glintWeight=mix(viewLobe,1.0-viewLobe,bubbleMaterial[21].w)*specLobe*max(1.0,bubbleMaterial[21].y);
 // Unavailable native shadow maps use the unshadowed static-preview branch.
-rgb+=glintRgb*glintMask*glintWeight*max(bubbleLightColor,vec3(0.12))*bubbleMaterial[22].y;
+rgb+=glintRgb*glintMask*glintWeight*max(bubbleLightColor,vec3(0.12))*bubbleMaterial[22].y;`}
 rgb=mix(rgb,bubbleMaterial[23].xyz,bubbleMaterial[22].z);
 
 float alpha=mix(bubbleMaterial[24].z,bubbleMaterial[24].y,bubblePow(edge,bubbleMaterial[7].y));
-alpha=clamp(alpha+smoke*bubbleMaterial[24].x+spec.r*bubbleMaterial[24].w+base.a*bubbleMaterial[23].w,0.0,1.0);
+alpha=clamp(alpha+smoke${secondary ? '*(1.0-base.a)' : ''}*bubbleMaterial[24].x+spec.r*bubbleMaterial[24].w+base.a*bubbleMaterial[23].w,0.0,1.0);
 alpha*=bubbleSmooth(bubbleMaterial[25].y,bubbleMaterial[25].x,length(vBubblePosition));
 diffuseColor.rgb*=max(rgb,vec3(0.0));
 diffuseColor.a*=min(alpha,1.0);
 }
 `;
 
+const secondaryUniforms = /* glsl */ `
+varying vec2 vBubbleUv1;
+uniform vec4 bubbleSecondaryUv;
+uniform float bubbleSaturation;
+vec3 bubbleAdjustSaturation(vec3 rgb,float offset) {
+  float value=max(rgb.r,max(rgb.g,rgb.b));
+  float low=min(rgb.r,min(rgb.g,rgb.b));
+  if(value<=0.0) return vec3(0.0);
+  float chroma=value-low;
+  vec3 hue=chroma>0.0?(rgb-vec3(low))/chroma:vec3(1.0,0.0,0.0);
+  return mix(vec3(value),hue*value,chroma/value+offset);
+}
+`;
+
 export function createBubbleNativeMaterial(profile: FurnitureBubbleNative, sources: Partial<Record<string, Texture | null>>): MeshBasicMaterial {
+	const secondary = profile.secondary;
 	const sampling: Record<string, Texture> = {};
 	const wrapping = (value: string) => value === 'TA_Clamp' ? ClampToEdgeWrapping : value === 'TA_Mirror' ? MirroredRepeatWrapping : RepeatWrapping;
-	for (const role of Object.keys(roles)) {
+	for (const role of Object.keys(secondary ? secondaryRoles : roles)) {
 		const source = sources[role];
 		if (!source) throw new Error(`[Bubbles] missing native source role ${role}`);
 
@@ -215,17 +242,20 @@ export function createBubbleNativeMaterial(profile: FurnitureBubbleNative, sourc
 	const time = { value: 0 };
 	material.onBeforeRender = (renderer, scene, _camera, geometry) => {
 		if (!geometry.getAttribute('uv') || !geometry.getAttribute('normal')) throw new Error('[Bubbles] source UV0/normal required');
+		if (secondary && !geometry.getAttribute(EFFECT_UV1_ATTRIBUTE)) throw new Error('[Bubbles] source UV1 required');
 
 		const context = getEditorMaterialPreviewContext(renderer, scene);
 		const lighting = context.lighting();
-		const [x, y, z] = lighting.primaryDirection;
-		lightDirection.value.set(x, -y, z);
-		lightColor.value.fromArray(lighting.primaryColor);
+		if (!secondary) {
+			const [x, y, z] = lighting.primaryDirection;
+			lightDirection.value.set(x, -y, z);
+			lightColor.value.fromArray(lighting.primaryColor);
+		}
 		timeOfDay.value = lighting.tod.minute / 60;
 		time.value = Math.fround(context.clock());
 	};
 	material.addEventListener('dispose', () => Object.values(sampling).forEach((texture) => texture.dispose()));
-	material.customProgramCacheKey = () => 'furniture-bubbles-native-parallax-glint-cube-static-v1';
+	material.customProgramCacheKey = () => secondary ? 'furniture-bubbles-native-secondary-uv-v1' : 'furniture-bubbles-native-parallax-glint-cube-static-v1';
 	material.onBeforeCompile = (shader) => {
 		shader.uniforms.bubbleMaterial = { value: profile.uniforms.map((row) => new Vector4(...row)) };
 		shader.uniforms.bubbleCubeScale = { value: profile.textures.S!.rgbScale };
@@ -233,13 +263,19 @@ export function createBubbleNativeMaterial(profile: FurnitureBubbleNative, sourc
 		shader.uniforms.bubbleLightColor = lightColor;
 		shader.uniforms.bubbleTimeOfDay = timeOfDay;
 		shader.uniforms.bubbleTime = time;
+		if (secondary) {
+			shader.uniforms.bubbleSecondaryUv = { value: new Vector4(...secondary.uv) };
+			shader.uniforms.bubbleSaturation = { value: secondary.saturation };
+		}
 		for (const [role, texture] of Object.entries(sampling)) shader.uniforms[`bubble${role}`] = { value: texture };
 
 		shader.vertexShader = shader.vertexShader
-			.replace('#include <common>', `#include <common>\n${varyings}\n${nativeWorldFrameGLSL}`)
+			.replace('#include <common>', `#include <common>\n${varyings}\n${nativeWorldFrameGLSL}
+${secondary ? `attribute vec2 ${EFFECT_UV1_ATTRIBUTE}; varying vec2 vBubbleUv1;` : ''}`)
 			.replace('#if defined ( USE_ENVMAP ) || defined ( USE_SKINNING )', '#if 1')
 			.replace('#include <project_vertex>', `#include <project_vertex>
 vBubbleUv=uv; vBubblePosition=mvPosition.xyz; vBubbleNormal=transformedNormal;
+${secondary ? `vBubbleUv1=${EFFECT_UV1_ATTRIBUTE};` : ''}
 vec4 bubbleOrigin=vec4(0.0,0.0,0.0,1.0);
 #ifdef USE_BATCHING
 bubbleOrigin=batchingMatrix*bubbleOrigin;
@@ -249,8 +285,8 @@ bubbleOrigin=instanceMatrix*bubbleOrigin;
 #endif
 vBubbleOrigin=furnitureNativeWorld((modelMatrix*bubbleOrigin).xyz);`);
 		shader.fragmentShader = shader.fragmentShader
-			.replace('#include <common>', `#include <common>\n${declarations}`)
-			.replace('#include <map_fragment>', colorCore)
+			.replace('#include <common>', `#include <common>\n${declarations}${secondary ? secondaryUniforms : ''}`)
+			.replace('#include <map_fragment>', colorCore(!!secondary))
 			.replace('#include <alphamap_fragment>', '');
 	};
 	return material;

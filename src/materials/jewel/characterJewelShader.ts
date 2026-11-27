@@ -15,6 +15,7 @@ import {
 	Vector4,
 	type Texture,
 } from 'three';
+import { nativeSpecular } from '../nativeSpecular.js';
 import { characterJewelNativeMath, type CharacterJewelLighting } from './characterJewelSource.js';
 import { nativeWorldFrameGLSL } from '../nativeWorldFrame.js';
 
@@ -344,9 +345,7 @@ vCJUV01=vec4(uv,characterUV1);vCJUV23=characterUV23;`,
 			.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance=cjEmission;')
 			.replace(
 				'#include <lights_physical_fragment>',
-				`#include <lights_physical_fragment>
-material.specularColor=vec3(.08*cjSpecular);
-material.specularColorBlended=mix(material.specularColor,diffuseColor.rgb,metalnessFactor);`,
+				nativeSpecular('cjSpecular'),
 			);
 	};
 	material.customProgramCacheKey = () => `character-jewel-current:${p.vertexFactory}:${p.variant}:${p.twoSided}`;

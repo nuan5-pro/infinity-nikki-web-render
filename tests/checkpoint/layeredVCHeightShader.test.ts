@@ -99,6 +99,43 @@ test('VCHeight tangent-space normal consumers follow the active normal macro at 
 	texture.dispose();
 });
 
+test('FPP23 VCHeight reads blue, uses a single cone height sample, and requires the roof macro inputs', () => {
+	const config = fixture();
+	const p = config.vcHeight!;
+	p.pixelShader = 'f2bedbf33ad27afed3a3df8411b2e04e869751d0';
+	p.parallax = 0.012;
+	config.vertexChannel = [0, 0, 1, 0];
+	config.textures.O2 = { ...config.textures.O!, key: 'Layer 01 Parallax Texture' };
+	config.textures.M = { ...config.textures.D!, key: 'Muti Color Map' };
+	p.macro = [1, 1, 0.3, 1];
+	assert.equal(readFurnitureLayered(config), null);
+	config.requiredUv.push(2);
+	assert.ok(readFurnitureLayered(config));
+
+	const texture = new DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
+	const inputs = Object.fromEntries(Object.keys(config.textures).map(role => [role, texture]));
+	const source = new MeshStandardMaterial();
+	const material = createLayeredVCHeightMaterial(config, inputs, source);
+	try {
+		const shader = {
+			vertexShader: ShaderLib.standard.vertexShader,
+			fragmentShader: ShaderLib.standard.fragmentShader,
+			uniforms: {},
+		} as any;
+		material.onBeforeCompile(shader, {} as any);
+		assert.match(shader.vertexShader, /vVCColorB=ueLayerColor.b/);
+		assert.equal(shader.fragmentShader.match(/texture2D\(vcO2,/g)?.length, 1);
+		assert.match(shader.fragmentShader, /texture2D\(vcO2,vcCoords0\)\.g/);
+		assert.match(shader.fragmentShader, /texture2D\(vcM,vVCUV23\.xy\*vcMacro\.x\)/);
+		assert.match(shader.fragmentShader, /\+vcMacroWeight\*vcMacro\.w/);
+		assert.match(shader.fragmentShader, /texture2D\(vcC,vVCUV01\.zw\*vcAOAtlas\.x\+vcAOAtlas\.yz\)/);
+	} finally {
+		material.dispose();
+		source.dispose();
+		texture.dispose();
+	}
+});
+
 test(
 	'actual captured VCHeight contract preserves native blend and dynamic specular',
 	{ skip: !process.env.CABINET_NATIVE_TEST_ROOT },
@@ -122,7 +159,8 @@ test(
 		material.onBeforeCompile(shader, {} as any);
 		assert.match(shader.vertexShader, /vVCColorR=ueLayerColor.r/);
 		assert.match(shader.fragmentShader, /1.0-clamp\(vcPacked0.b,0.0,1.0\)/);
-		assert.match(shader.fragmentShader, /material.specularColor=mix\(vec3\(0.08\*vcSpecFactor\)/);
+		assert.match(shader.fragmentShader, /material\.specularColor = vec3\(0\.08 \* clamp\(vcSpecFactor/);
+		assert.match(shader.fragmentShader, /material\.specularColorBlended = mix\(material\.specularColor, diffuseColor\.rgb, metalnessFactor\)/);
 		assert.equal(shader.uniforms.vcSpecular.value.y, 2);
 		assert.equal(material.userData.sourceProof, 'preserve');
 		assert.equal(material.alphaTest, 0);

@@ -17,10 +17,11 @@ import {
 	type Texture,
 	type BufferGeometry,
 } from 'three';
+import { nativeSpecular } from '../nativeSpecular.js';
 import type { FurnitureLayered, LayeredRole } from './layeredShader.js';
 
 export interface LayeredVCHeight {
-	pixelShader: '07385a259233546134b62ca90e44aa6ba38dbbd6';
+	pixelShader: '07385a259233546134b62ca90e44aa6ba38dbbd6' | 'f2bedbf33ad27afed3a3df8411b2e04e869751d0';
 	edgeTiling: number;
 	edgeContrast: number;
 	edgeIntensity: number;
@@ -29,17 +30,30 @@ export interface LayeredVCHeight {
 	aoChannels: [number, number, number, number];
 	aoAtlas: [number, number, number];
 	specular: [number, number];
+	parallax?: number;
+	macro?: [number, number, number, number];
 }
 
 const nativeRoles: LayeredRole[] = ['D', 'N', 'O', 'D1', 'N1', 'O1', 'B', 'C'];
+const fpp23Program = 'f2bedbf33ad27afed3a3df8411b2e04e869751d0';
 
 const finite = (value: unknown, length: number) => Array.isArray(value) && value.length === length && value.every(Number.isFinite);
 
 export function validLayeredVCHeight(config: FurnitureLayered) {
 	const p = config.vcHeight;
+	if (!p) return false;
+
+	const fpp23 = p.pixelShader === fpp23Program;
+	if (fpp23) {
+		if (!(Number.isFinite(p.parallax) && p.parallax! > 0) || !config.textures.O2 ||
+			config.vertexChannel.some((value, index) => value !== (index === 2 ? 1 : 0))) return false;
+		if (p.macro !== undefined) {
+			if (!finite(p.macro, 4) || p.macro[2] <= 0 || !config.textures.M || !config.requiredUv.includes(2)) return false;
+		} else if (config.textures.M) return false;
+	} else if (p.pixelShader !== '07385a259233546134b62ca90e44aa6ba38dbbd6' ||
+		p.parallax !== undefined || p.macro !== undefined || config.textures.O2 || config.textures.M) return false;
+
 	return (
-		!!p &&
-		p.pixelShader === '07385a259233546134b62ca90e44aa6ba38dbbd6' &&
 		[p.edgeTiling, p.edgeContrast, p.edgeIntensity].every(Number.isFinite) &&
 		Array.isArray(p.aoRange) &&
 		p.aoRange.length === 2 &&
@@ -85,13 +99,20 @@ export function createLayeredVCHeightMaterial(
 	const original = source as MeshStandardMaterial;
 	if (!original.isMeshStandardMaterial || !original.normalScale.x || !original.normalScale.y) throw new Error('[VCHeight] source tangent phase required');
 
-	for (const role of nativeRoles)
+	const p = config.vcHeight!;
+	const fpp23 = p.pixelShader === fpp23Program;
+	if (fpp23 && original.flatShading) throw new Error('[VCHeight] parallax requires the source tangent basis');
+	const color = fpp23 ? 'vVCColorB' : 'vVCColorR';
+	const macro = p.macro;
+	const roles = [...nativeRoles];
+	if (fpp23) roles.push('O2');
+	if (macro) roles.push('M');
+	for (const role of roles)
 		if (!inputs[role]) throw new Error(`[VCHeight] missing native ${role}`);
 
-	const p = config.vcHeight!;
 	const textures: Partial<Record<LayeredRole, Texture>> = {};
 	const owned: Texture[] = [];
-	for (const role of nativeRoles) {
+	for (const role of roles) {
 		const texture = inputs[role]!.clone();
 		const input = config.textures[role]!;
 		texture.colorSpace = input.srgb ? SRGBColorSpace : NoColorSpace;
@@ -140,7 +161,7 @@ export function createLayeredVCHeightMaterial(
 	material.addEventListener('dispose', () => owned.forEach((texture) => texture.dispose()));
 	material.onBeforeRender = (_renderer, _scene, _camera, geometry) => assertLayeredVCHeightGeometry(geometry, config);
 	material.onBeforeCompile = (shader) => {
-		for (const role of nativeRoles) shader.uniforms[`vc${role}`] = { value: textures[role] };
+		for (const role of roles) shader.uniforms[`vc${role}`] = { value: textures[role] };
 
 		shader.uniforms.vcBlend = { value: new Vector4(...config.blend) };
 		shader.uniforms.vcEdge = { value: new Vector3(p.edgeTiling, p.edgeContrast, p.edgeIntensity) };
@@ -148,6 +169,8 @@ export function createLayeredVCHeightMaterial(
 		shader.uniforms.vcAOChannels = { value: new Vector4(...p.aoChannels) };
 		shader.uniforms.vcAOAtlas = { value: new Vector3(...p.aoAtlas) };
 		shader.uniforms.vcSpecular = { value: new Vector2(...p.specular) };
+		if (fpp23) shader.uniforms.vcParallax = { value: p.parallax };
+		if (macro) shader.uniforms.vcMacro = { value: new Vector4(...macro) };
 		for (const [index, layer] of config.layers.entries()) {
 			shader.uniforms[`vcUV${index}`] = { value: new Vector4(...layer.uv) };
 			shader.uniforms[`vcTiling${index}`] = { value: layer.transform[0] };
@@ -169,18 +192,20 @@ export function createLayeredVCHeightMaterial(
 		shader.vertexShader = shader.vertexShader
 			.replace(
 				'#include <common>',
-				`#include <common>\n${declaration}\nattribute vec4 ueLayerColor;\nvarying vec4 vVCUV01, vVCUV23;\nvarying float vVCColorR;`,
+				`#include <common>\n${declaration}\nattribute vec4 ueLayerColor;\nvarying vec4 vVCUV01, vVCUV23;\nvarying float ${color};`,
 			)
 			.replace(
 				'#include <uv_vertex>',
-				`#include <uv_vertex>\nvVCUV01 = vec4(uv,${uv(1)});\nvVCUV23 = vec4(${uv(2)},${uv(3)});\nvVCColorR=ueLayerColor.r;`,
+				`#include <uv_vertex>\nvVCUV01 = vec4(uv,${uv(1)});\nvVCUV23 = vec4(${uv(2)},${uv(3)});\n${color}=ueLayerColor.${fpp23 ? 'b' : 'r'};`,
 			);
 		shader.fragmentShader = shader.fragmentShader.replace(
 			'#include <common>',
 			`#include <common>
 varying vec4 vVCUV01, vVCUV23;
-varying float vVCColorR;
-${nativeRoles.map((role) => `uniform sampler2D vc${role};`).join('\n')}
+varying float ${color};
+${roles.map((role) => `uniform sampler2D vc${role};`).join('\n')}
+${fpp23 ? 'uniform float vcParallax;' : ''}
+${macro ? 'uniform vec4 vcMacro;' : ''}
 uniform vec4 vcBlend, vcAOChannels, vcUV0, vcUV1;
 uniform vec3 vcEdge, vcAOAtlas, vcTint0, vcTint1, vcAlbedo0, vcAlbedo1;
 uniform vec2 vcSpecular, vcRough0, vcRough1, vcAO0, vcAO1;
@@ -204,26 +229,39 @@ vec3 vcDecode(vec2 rg,float intensity) {
 				`
 vcCoords0=vcUV(vcUV0)*vcTiling0;
 vcCoords1=vcUV(vcUV1)*vcTiling1;
+${fpp23 ? `
+// The relaxed-cone texture stores cone ratio R and height G. A single G
+// tap approximates intersection depth without repeating the native search.
+vec3 vcView=isOrthographic ? vec3(0.0,0.0,1.0) : normalize(vViewPosition);
+vec3 vcTangentView=normalize(vec3(dot(vcView,vTangent)*normalScale.x,dot(vcView,vBitangent)*normalScale.y,dot(vcView,vNormal)));
+float vcViewZ=abs(vcTangentView.z);
+vec2 vcRay=-vcTangentView.xy*vcParallax*(1.0-pow(1.0-vcViewZ,8.0))/max(vcViewZ,0.0001);
+vcCoords0+=vcRay*(1.0-texture2D(vcO2,vcCoords0).g);` : ''}
 vec3 vcPacked0=texture2D(vcO,vcCoords0).rgb;
 vec3 vcPacked1=texture2D(vcO1,vcCoords1).rgb;
 float vcHeight=mix(1.0-clamp(vcPacked0.b,0.0,1.0),vcPacked1.b+(1.0-vcPacked1.b)*vcUseORM,vcBlend.x)*vcBlend.y;
 vcHeight=mix(vcHeight,1.0-vcHeight,vcBlend.w);
 float vcEdgeMask=clamp(texture2D(vcB,vVCUV01.xy*vcEdge.x).r*(1.0+2.0*vcEdge.y)-vcEdge.y,0.0,1.0)*vcEdge.z;
 vcHeight+=vcHeight*vcEdgeMask*0.5;
-vcWeight=clamp(vcHeight-1.0+vVCColorR*2.0,0.0,1.0);
+vcWeight=clamp(vcHeight-1.0+${color}*2.0,0.0,1.0);
 vcWeight=clamp(vcWeight*(1.0+2.0*vcBlend.z)-vcBlend.z,0.0,1.0);
 float vcAOValue0=mix(vcAO0.x,vcAO0.y,vcPacked0.r);
 float vcAOValue1=mix(vcAO1.x,vcAO1.y,vcPacked1.r);
 vec3 vcColor0=vcAlbedo(texture2D(vcD,vcCoords0).rgb,vcTint0,vcAlbedo0,vcAOValue0,vcBaseAO0);
 vec3 vcColor1=vcAlbedo(texture2D(vcD1,vcCoords1).rgb,vcTint1,vcAlbedo1,vcAOValue1,vcBaseAO1);
-diffuseColor.rgb=clamp(mix(vcColor0,vcColor1,vcWeight),0.0,1.0);
+vec3 vcBlended=mix(vcColor0,vcColor1,vcWeight);
+${macro ? `
+vec4 vcMacroSample=texture2D(vcM,vVCUV23.xy*vcMacro.x);
+float vcMacroWeight=clamp(vcMacroSample.a*vcMacro.z,0.0,1.0);
+vcBlended=mix(vcBlended,mix(vcBlended,vec3(1.0),vcMacro.y)*vcMacroSample.rgb,vcMacroWeight);` : ''}
+diffuseColor.rgb=clamp(vcBlended,0.0,1.0);
 diffuseColor.a=1.0;
 vcMetalFactor=clamp(vcWeight*vcPacked1.b*vcUseORM,0.0,1.0);
 float vcGlossSpec0=((1.0-vcPacked0.g)-0.5)*vcSpecular.x+0.5;
-float vcGlossSpec1=((1.0-vcPacked1.g)-0.5)*vcSpecular.x+0.5;
+float vcGlossSpec1=${fpp23 ? '0.5' : '((1.0-vcPacked1.g)-0.5)*vcSpecular.x+0.5'};
 float vcSourceSpec=mix(vcGlossSpec0,vcGlossSpec1,vcWeight);
 vcSpecFactor=clamp(mix(vcSourceSpec,clamp(dot(diffuseColor.rgb,vec3(0.5)),0.0,1.0),vcSpecular.y),0.0,1.0);
-vcRoughFactor=clamp(mix(mix(vcRough0.x,vcRough0.y,vcPacked0.g),mix(vcRough1.x,vcRough1.y,vcPacked1.g),vcWeight),0.0,1.0);
+vcRoughFactor=clamp(mix(mix(vcRough0.x,vcRough0.y,vcPacked0.g),mix(vcRough1.x,vcRough1.y,vcPacked1.g),vcWeight)${macro ? '+vcMacroWeight*vcMacro.w' : ''},0.0,1.0);
 vec4 vcAOTexture=texture2D(vcC,vVCUV01.zw*vcAOAtlas.x+vcAOAtlas.yz);
 vcAOFactor=clamp(mix(mix(1.0,vcAOValue0,1.0-vcBaseAO0),mix(1.0,vcAOValue1,1.0-vcBaseAO1),vcWeight)*dot(vcAOTexture,vcAOChannels),0.0,1.0);`,
 			)
@@ -248,11 +286,11 @@ normal=normalize(tbn*vcNativeNormal);
 			)
 			.replace(
 				'#include <lights_physical_fragment>',
-				'#include <lights_physical_fragment>\nmaterial.specularColor=mix(vec3(0.08*vcSpecFactor),diffuseColor.rgb,metalnessFactor);',
+				nativeSpecular('vcSpecFactor'),
 			)
 			.replace('#include <aomap_fragment>', 'reflectedLight.indirectDiffuse*=vcAOFactor;')
 			.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance=vec3(0.0);');
 	};
-	material.customProgramCacheKey = () => 'layered-vcheight-2:07385a259233546134b62ca90e44aa6ba38dbbd6';
+	material.customProgramCacheKey = () => `layered-vcheight-2:${p.pixelShader}:${config.requiredUv.join(',')}:${!!macro}`;
 	return material;
 }

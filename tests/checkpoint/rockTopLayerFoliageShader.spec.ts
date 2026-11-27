@@ -296,6 +296,26 @@ describe('independent PC Top-only surface', () => {
 		expect(shader.vertexShader).not.toContain('attribute vec4 ueLayerColor');
 		expect(shader.uniforms.rockTopMask.value.toArray()).toEqual([0.2, 0.65, 10, 0]);
 		material.dispose();
+
+		delete config.colorSource;
+		config.colorMask = true;
+		config.rockTop.nativeVertexColor = true;
+		expect(readFurnitureLayered(config)).toBeNull();
+		config.textures.B = { ...config.textures.O!, key: 'Vertex Edge Mask' };
+		inputs.B = texture;
+		expect(readFurnitureLayered(config)).not.toBeNull();
+		const native = createLayeredMaterial(config, inputs, source);
+		const nativeShader = {
+			vertexShader: ShaderLib.standard.vertexShader,
+			fragmentShader: ShaderLib.standard.fragmentShader,
+			uniforms: {},
+		} as any;
+		native.onBeforeCompile(nativeShader, {} as any);
+		expect(nativeShader.vertexShader).toContain('attribute vec4 ueLayerColor');
+		expect(nativeShader.fragmentShader).toContain('texture2D(layeredB, vLayerUv0 * layerEdge.x).r');
+		expect(nativeShader.fragmentShader).toContain('4.0 * rockVertexRed * (1.0 - rockVertexRed)');
+		expect(nativeShader.fragmentShader).not.toContain('const vec4 vLayerColor');
+		native.dispose();
 		source.dispose();
 		texture.dispose();
 	});

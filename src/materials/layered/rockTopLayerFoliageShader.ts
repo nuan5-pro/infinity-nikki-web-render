@@ -12,6 +12,7 @@ export interface LayeredRockTopLayer {
 	desaturation: number;
 	ao: number;
 	specular: number;
+	nativeVertexColor?: true;
 }
 
 export function validRockTopLayer(value: unknown): value is LayeredRockTopLayer {
@@ -33,6 +34,7 @@ export function validRockTopLayer(value: unknown): value is LayeredRockTopLayer 
 	}
 
 	return (
+		(config.nativeVertexColor === undefined || config.nativeVertexColor === true) &&
 		Array.isArray(config.mask) &&
 		config.mask.length === 4 &&
 		config.mask.every(Number.isFinite) &&
@@ -75,7 +77,7 @@ export function rockTopLayerValues(config: LayeredRockTopLayer) {
 // PC AD6746... LocalVF PS 6e27... uses a Top-only branch. The existing
 // world-frame and native-absent-COLOR admission is shared with the material
 // factory; this helper changes neither geometry nor texture transfer metadata.
-export function rockTopLayerCore(sample: (role: LayeredRole, uv: string) => string): string {
+export function rockTopLayerCore(sample: (role: LayeredRole, uv: string) => string, nativeVertexColor = false): string {
 	return `
 vec2 rockBaseUV = layeredUv(layerUv[0]) * layerTransform[0].xy;
 vec3 rockBaseColor = ${sample('D', 'rockBaseUV')}.rgb * layerColor[0];
@@ -101,9 +103,15 @@ vec3 rockOrientation = normalize(vLayerWorldNormal);
 #endif
 float rockAngle = rockOrientation.z * 0.25 + 0.5;
 float rockTopWeight = mix(rockTopMask.x, rockTopMask.y, rockAngle);
-// Native edge perturbation is multiplied by 4*C.r*(1-C.r). The admitted
-// absent-COLOR LocalVF stream is white, so this is exactly zero, not a guess.
-rockTopWeight *= vLayerColor.r;
+${nativeVertexColor ? `
+float rockEdge = ${sample('B', 'vLayerUv0 * layerEdge.x')}.r;
+rockEdge = clamp(rockEdge * (1.0 + 2.0 * layerEdge.y) - layerEdge.y, 0.0, 1.0);
+float rockVertexRed = vLayerColor.r;
+float rockVertexWeight = clamp(rockVertexRed + (2.0 * rockEdge - 1.0) *
+  layerEdge.z * 4.0 * rockVertexRed * (1.0 - rockVertexRed), 0.0, 1.0);
+rockTopWeight *= rockVertexWeight;` : `
+// The proven LocalVF null-white stream makes the edge perturbation zero.
+rockTopWeight *= vLayerColor.r;`}
 rockTopWeight = clamp(rockTopWeight * (1.0 + 2.0 * rockTopMask.z) - rockTopMask.z, 0.0, 1.0);
 vec2 rockTopUV = mix(vLayerWorldPosition.xy * 0.00125, vLayerUv0, rockTopUvSwitch) * rockTopTiling;
 #ifndef EDITOR_SIMPLE_LAYERS
@@ -121,12 +129,17 @@ rockTopColor = mix(rockTopColor, vec3(dot(rockTopColor, vec3(0.3, 0.59, 0.11))),
 rockTopColor = rockTopDecode(rockTopColor);
 diffuseColor.rgb = clamp(mix(rockBaseColor, rockTopColor, rockTopWeight), 0.0, 1.0);
 float rockRoughness = rockBaseOR.g;
+${nativeVertexColor ? `
+rockRoughness = mix(rockRoughness, rockMaskRoughness.r, rockTint.r);
+rockRoughness = mix(rockRoughness, rockMaskRoughness.g, rockTint.g);
+rockRoughness = mix(rockRoughness, rockMaskRoughness.b, rockTint.b);
+rockRoughness = mix(rockRoughness, rockMaskRoughness.a, rockTint.a);` : `
 rockRoughness *= mix(1.0, rockMaskRoughness.r, rockTint.r);
 rockRoughness *= mix(1.0, rockMaskRoughness.g, rockTint.g);
 rockRoughness *= mix(1.0, rockMaskRoughness.b, rockTint.b);
-rockRoughness *= mix(1.0, rockMaskRoughness.a, rockTint.a);
+rockRoughness *= mix(1.0, rockMaskRoughness.a, rockTint.a);`}
 layeredRoughness = clamp(mix(rockRoughness, ${sample('O2', 'rockTopUV')}.g, rockTopWeight), 0.0, 1.0);
-layeredMetal = clamp(rockBaseOR.b * rockUseMetallic * (1.0 - rockTopWeight), 0.0, 1.0);
+layeredMetal = clamp(rockBaseOR.b * rockUseMetallic * (1.0 - rockTopWeight)${nativeVertexColor ? ' + rockTopWeight' : ''}, 0.0, 1.0);
 // This PS uses ColorControl.a as top AO; the array R channel is not consumed.
 layeredOcclusion = clamp(mix(rockBaseOR.r, rockTopAo, rockTopWeight), 0.0, 1.0);
 layeredEmission = vec3(0.0);

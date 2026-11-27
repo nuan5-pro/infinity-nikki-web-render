@@ -5,6 +5,7 @@ import {
 	type Texture,
 	type IUniform,
 } from 'three';
+import { nativeSpecular } from '../nativeSpecular.js';
 import { canShareNNCloth2DSampler, canShareNNClothNormalSampler } from './nnclothSamplerState.js';
 
 export interface NNClothCompiledPrograms {
@@ -190,8 +191,7 @@ diffuseColor.a=1.0;`,
 			.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance=nnSurface.emission;')
 			.replace(
 				'#include <lights_physical_fragment>',
-				`#include <lights_physical_fragment>
-material.specularColor=mix(vec3(0.08*nnSurface.specular),diffuseColor.rgb,metalnessFactor);`,
+				nativeSpecular('nnSurface.specular'),
 			)
 		// The body supplies the native SSS colour/opacity. The preview uses the
 		// already evaluated, shadowed diffuse-light field; it does not pretend to

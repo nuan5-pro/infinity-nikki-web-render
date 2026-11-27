@@ -18,6 +18,7 @@ import {
 	type Material,
 	type Texture,
 } from 'three';
+import { nativeSpecular } from '../nativeSpecular.js';
 import {
 	createLayeredVCHeightMaterial,
 	validLayeredVCHeight,
@@ -112,6 +113,7 @@ export interface FurnitureLayered {
 	mode:
 		| 'scene-pattern'
 		| 'terrain-height'
+		| 'terrain-single'
 		| 'rock-vertex'
 		| 'rock-projection'
 		| 'vc-height-2'
@@ -138,6 +140,7 @@ export interface FurnitureLayered {
 	vcHeight?: LayeredVCHeight;
 	rockHome?: LayeredRockHome;
 	rockTop?: LayeredRockTopLayer;
+	terrain?: { uvWeight: 0 | 1; far?: { scale: number; fade: Pair; palette: RGB } };
 }
 
 export interface LayeredProjection {
@@ -195,6 +198,7 @@ export function readFurnitureLayered(value: unknown): FurnitureLayered | null {
 		![
 			'scene-pattern',
 			'terrain-height',
+			'terrain-single',
 			'rock-vertex',
 			'rock-projection',
 			'vc-height-2',
@@ -202,6 +206,15 @@ export function readFurnitureLayered(value: unknown): FurnitureLayered | null {
 			'rock-top-layer',
 		].includes(config.mode)
 	) return null;
+	const singleTerrain = config.mode === 'terrain-single';
+	if (singleTerrain) {
+		const terrain = config.terrain;
+		if (!terrain || terrain.uvWeight !== (terrain.far ? 1 : 0)) return null;
+		const far = terrain.far;
+		if (far && (!Number.isFinite(far.scale) || far.scale <= 0 || !finiteArray(far.fade, 2) ||
+			far.fade[0] < 0 || far.fade[1] <= 0 || !finiteArray(far.palette, 3) ||
+			far.palette.some((value) => value < 0 || value > 1) || config.textures?.D1?.srgb !== true)) return null;
+	} else if (config.terrain !== undefined) return null;
 
 	const nullWhite =
 		['rock-projection', 'rock-top-layer'].includes(config.mode) &&
@@ -209,7 +222,7 @@ export function readFurnitureLayered(value: unknown): FurnitureLayered | null {
 	if (config.colorSource !== undefined && !nullWhite) return null;
 	if (
 		typeof config.colorMask !== 'boolean' ||
-		config.colorMask !== (!nullWhite && config.mode !== 'scene-pattern')
+		config.colorMask !== (!nullWhite && !singleTerrain && config.mode !== 'scene-pattern')
 	) return null;
 	if (
 		!Array.isArray(config.requiredUv) ||
@@ -219,6 +232,7 @@ export function readFurnitureLayered(value: unknown): FurnitureLayered | null {
 	if (
 		config.uvFallback !==
 		(config.mode === 'terrain-height' ||
+		singleTerrain ||
 		config.mode === 'rock-projection' ||
 		config.mode === 'rock-top-layer' ||
 		config.mode === 'vc-height-2' ||
@@ -245,7 +259,7 @@ export function readFurnitureLayered(value: unknown): FurnitureLayered | null {
 		config.emissive.length !== 2
 	) return null;
 
-	for (const layer of config.layers) {
+	for (const [index, layer] of config.layers.entries()) {
 		if (
 			!layer ||
 			!['rg', 'native-rgb'].includes(layer.normalEncoding) ||
@@ -264,7 +278,7 @@ export function readFurnitureLayered(value: unknown): FurnitureLayered | null {
 			if (!finiteArray(layer[key], count)) return null;
 		}
 
-		if (layer.normalEncoding !== (config.mode === 'terrain-height' ? 'native-rgb' : 'rg')) return null;
+		if (layer.normalEncoding !== (config.mode === 'terrain-height' || (singleTerrain && index === 0) ? 'native-rgb' : 'rg')) return null;
 	}
 
 	if (!config.emissive.every((color) => finiteArray(color, 3))) return null;
@@ -292,6 +306,8 @@ export function readFurnitureLayered(value: unknown): FurnitureLayered | null {
 	const mandatory: LayeredRole[] =
 		config.mode === 'scene-pattern'
 			? ['D', 'N', 'O', 'D1', 'N1', 'O1', 'T', 'T1']
+			: singleTerrain
+				? ['D', 'N', 'O']
 			: config.mode === 'vc-height-2'
 				? ['D', 'N', 'O', 'D1', 'N1', 'O1', 'B', 'C']
 				: config.mode === 'terrain-height'
@@ -308,11 +324,11 @@ export function readFurnitureLayered(value: unknown): FurnitureLayered | null {
 	for (const [index, layer] of config.layers.entries()) {
 		const colorRoles: LayeredRole[] = index === 0 ? ['D', 'O', 'T'] : ['D1', 'O1', 'T1'];
 		const activeColor = colorRoles.some((role) => config.textures[role] && !config.textures[role]!.constant);
-		const normal = config.textures[index === 0 ? 'N' : 'N1']!;
+		const normal = config.textures[index === 0 ? 'N' : 'N1'];
 		if (
 			(activeColor &&
 				layer.uv.some((weight, index) => weight !== 0 && !config.requiredUv.includes(index))) ||
-			(!normal.constant &&
+			(normal && !normal.constant &&
 				layer.normalUv.some((weight, index) => weight !== 0 && !config.requiredUv.includes(index)))
 		) return null;
 	}
@@ -420,7 +436,7 @@ export function readFurnitureLayered(value: unknown): FurnitureLayered | null {
 	if (config.mode === 'rock-top-layer') {
 		if (
 			!validRockTopLayer(config.rockTop) ||
-			!nullWhite ||
+			(nullWhite ? config.rockTop.nativeVertexColor !== undefined : config.rockTop.nativeVertexColor !== true || !config.textures.B) ||
 			config.requiredUv.length !== 1 ||
 			config.requiredUv[0] !== 0 ||
 			config.rock?.macroAmount !== 0
@@ -454,6 +470,8 @@ export function createLayeredMaterial(config: FurnitureLayered, inputs: Partial<
 	if (config.mode === 'vc-height-2') return createLayeredVCHeightMaterial(config, inputs, source);
 	if (config.mode === 'rock-projection' && config.projection?.editor) return createRockProjectionEditorMaterial(config, inputs, source);
 
+	const singleTerrain = config.mode === 'terrain-single';
+	const farTerrain = config.terrain?.far;
 	const worldFrame = config.projection?.worldFrame ?? config.rockHome?.worldFrame ?? config.rockTop?.worldFrame;
 	const owned: Partial<Record<LayeredRole, Texture>> = {};
 	for (const role of roles) {
@@ -604,6 +622,11 @@ varying float vLayerWorldParity;
 ${config.rockHome ? 'varying float vLayerNativeHandedness;' : ''}
 ${nativeWorldFrameGLSL}`
 		: '';
+	const terrainDecl = singleTerrain ? `
+varying vec3 vTerrainWorld;
+varying vec3 vTerrainNormal;
+${nativeWorldFrameGLSL}
+${farTerrain ? 'uniform vec3 terrainFarPalette;\nuniform vec2 terrainFade;\nuniform float terrainFarScale;' : ''}` : '';
 	const uniforms = `
 uniform vec4 layerUv[2];
 uniform vec4 layerNormalUv[2];
@@ -647,7 +670,7 @@ vec3 layeredSrgbDecode(vec3 value) {
 float layeredContrast(float value, float contrast) { return clamp(value * (1.0 + 2.0 * contrast) - contrast, 0.0, 1.0); }
 `;
 	const samples =
-		config.mode === 'rock-home' || config.mode === 'rock-top-layer'
+		config.mode === 'rock-home' || config.mode === 'rock-top-layer' || singleTerrain
 			? ''
 			: `
 vec2 layerUv0 = layeredUv(layerUv[0]) * layerTransform[0].xy + layerTransform[0].zw;
@@ -668,7 +691,7 @@ vec4 layerO0 = ${sample('O', 'layerUv0')};`;
 	let core: string;
 	switch (config.mode) {
 	case 'rock-top-layer':
-		core = rockTopLayerCore(sample);
+		core = rockTopLayerCore(sample, config.rockTop?.nativeVertexColor === true);
 		break;
 	case 'rock-home':
 		core = rockHomeCore(sample);
@@ -715,6 +738,33 @@ layeredRoughness = clamp(mix(mix(layerRoughness[0].x, layerRoughness[0].y, layer
 layeredMetal = 0.0;
 layeredOcclusion = clamp(mix(layerAO.x, layerAO.y, layerWeight), 0.0, 1.0);
 layeredEmission = vec3(0.0);`;
+		break;
+	case 'terrain-single':
+		core = `
+ vec2 terrainUV = ${farTerrain ? 'vLayerUv0' : 'vTerrainWorld.xy * 0.00125'} * layerTransform[0].x;
+ vec3 terrainAlbedo = layeredAlbedo(${sample('D', 'terrainUV')}.rgb, layerColor[0], layerAlbedo[0]);
+ terrainAlbedo = clamp(layeredSrgbDecode(terrainAlbedo), 0.0, 1.0);
+ ${farTerrain ? `
+ vec2 farUV = vTerrainWorld.yx * terrainFarScale;
+ vec2 farDx = dFdx(farUV);
+ vec2 farDy = dFdy(farUV);
+ float distanceWeight = clamp((distance(vTerrainWorld, furnitureNativeWorld(cameraPosition)) - terrainFade.x) * terrainFade.y, 0.0, 1.0);
+ if (gl_FrontFacing && distanceWeight > 0.0) {
+   vec4 farSample = textureGrad(layeredD1, farUV, farDx, farDy);
+   vec3 farColor = mix(2.0 * farSample.rgb * terrainFarPalette,
+     1.0 - 2.0 * (1.0 - farSample.rgb) * (1.0 - terrainFarPalette), step(vec3(0.5), farSample.rgb));
+   terrainAlbedo = mix(terrainAlbedo, farColor, distanceWeight * farSample.a);
+ }` : ''}
+ diffuseColor.rgb = terrainAlbedo;
+ vec3 terrainPlane = normalize(vTerrainNormal);
+ vec3 terrainMapped = ${sample('N', 'terrainUV')}.rgb * 2.0 - 1.0;
+ // This variant's normal map is in world space. Scale only the
+ // component in the geometric tangent plane, without building a TBN.
+ layeredNormal = mix(terrainPlane * dot(terrainPlane, terrainMapped), terrainMapped, layerNormalIntensity.x);
+ layeredRoughness = clamp(mix(layerRoughness[0].x, layerRoughness[0].y, ${sample('O', 'terrainUV')}.g), 0.0, 1.0);
+ layeredMetal = 0.0;
+ layeredOcclusion = clamp(layerAO.x, 0.0, 1.0);
+ layeredEmission = vec3(0.0);`;
 		break;
 	case 'rock-vertex':
 		core = `${samples}
@@ -948,10 +998,15 @@ vec2 layeredRotate(vec2 uv, float turns) {
 		}
 
 		if (config.rockTop) Object.assign(shader.uniforms, rockTopLayerValues(config.rockTop));
+		if (farTerrain) {
+			shader.uniforms.terrainFarPalette = { value: new Vector3(...farTerrain.palette) };
+			shader.uniforms.terrainFade = { value: new Vector2(...farTerrain.fade) };
+			shader.uniforms.terrainFarScale = { value: farTerrain.scale };
+		}
 		shader.vertexShader = shader.vertexShader
 			.replace(
 				'#include <common>',
-				`#include <common>\n${uvDecl}\n${colorDecl}\n${projectionDecl}\n${config.colorMask ? 'attribute vec4 ueLayerColor;' : ''}`,
+				`#include <common>\n${uvDecl}\n${colorDecl}\n${projectionDecl}\n${terrainDecl}\n${config.colorMask ? 'attribute vec4 ueLayerColor;' : ''}`,
 			)
 			.replace(
 				'#include <uv_vertex>',
@@ -988,11 +1043,26 @@ vLayerObjectOrientation = normalize(furnitureNativeWorld((layerWorldMatrix * vec
 vLayerObjectScale = vec2(length(layerWorldMatrix[1].xyz), length(layerWorldMatrix[0].xyz));`,
 				);
 		}
+		if (singleTerrain) {
+			shader.vertexShader = shader.vertexShader.replace(
+				'#include <project_vertex>',
+				`#include <project_vertex>
+vec4 terrainPosition = vec4(transformed, 1.0);
+#ifdef USE_BATCHING
+terrainPosition = batchingMatrix * terrainPosition;
+#endif
+#ifdef USE_INSTANCING
+terrainPosition = instanceMatrix * terrainPosition;
+#endif
+vTerrainWorld = furnitureNativeWorld((modelMatrix * terrainPosition).xyz);
+vTerrainNormal = furnitureNativeWorld(transpose(mat3(viewMatrix)) * transformedNormal);`,
+			);
+		}
 
 		shader.fragmentShader = shader.fragmentShader
 			.replace(
 				'#include <common>',
-				`#include <common>\n${uvDecl}\n${colorDecl}\n${projectionDecl}\n${declarations}\n${uniforms}\n${rockUniforms}\n${helpers}\n${projectionUniforms}\n${config.rockHome ? rockHomeUniforms : ''}\n${config.rockTop ? rockTopLayerUniforms : ''}`,
+				`#include <common>\n${uvDecl}\n${colorDecl}\n${projectionDecl}\n${terrainDecl}\n${declarations}\n${uniforms}\n${rockUniforms}\n${helpers}\n${projectionUniforms}\n${config.rockHome ? rockHomeUniforms : ''}\n${config.rockTop ? rockTopLayerUniforms : ''}`,
 			)
 			.replace(
 				'#include <map_fragment>',
@@ -1002,7 +1072,10 @@ vLayerObjectScale = vec2(length(layerWorldMatrix[1].xyz), length(layerWorldMatri
 			.replace('#include <metalnessmap_fragment>', 'float metalnessFactor = layeredMetal;')
 			.replace(
 				'#include <normal_fragment_maps>',
-				ShaderChunk.normal_fragment_maps.replace(
+				singleTerrain ? `
+#ifndef EDITOR_SIMPLE_LAYERS
+normal = normalize(mat3(viewMatrix) * furnitureNativeWorld(layeredNormal));
+#endif` : ShaderChunk.normal_fragment_maps.replace(
 					'vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;',
 					// Every layer/constant keeps original native channels during RG/RGB
 					// decode and RNM. Reflect once at the exporter-to-glTF TBN boundary.
@@ -1024,10 +1097,7 @@ totalEmissiveRadiance *= vColor;
 			)
 			.replace(
 				'#include <lights_physical_fragment>',
-				ShaderChunk.lights_physical_fragment.replace(
-					'material.specularColor = vec3( 0.04 );',
-					'material.specularColor = vec3(0.08 * clamp(layeredSpecularValue, 0.0, 1.0));',
-				),
+				nativeSpecular('layeredSpecularValue'),
 			);
 	};
 	material.customProgramCacheKey = () =>

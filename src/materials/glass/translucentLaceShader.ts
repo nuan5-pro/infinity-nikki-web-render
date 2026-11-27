@@ -25,6 +25,7 @@ import {
 	type Material,
 	type Texture,
 } from 'three';
+import { nativeSpecular } from '../nativeSpecular.js';
 import { installTranslucentLacePrepass } from './translucentLacePrepass.js';
 
 type RGB = [number, number, number];
@@ -380,10 +381,7 @@ diffuseColor.a = laceAlpha * lacePrimitiveFade;`,
 			.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance = vec3(0.0);')
 			.replace(
 				'#include <lights_physical_fragment>',
-				ShaderChunk.lights_physical_fragment.replace(
-					'material.specularColor = vec3( 0.04 );',
-					'material.specularColor = vec3(0.08 * clamp(laceSpecular,0.0,1.0));',
-				),
+				nativeSpecular('laceSpecular'),
 			);
 	};
 	material.customProgramCacheKey = () => 'translucent_lace_ednb1_color_v2_fuzzy_z_face';

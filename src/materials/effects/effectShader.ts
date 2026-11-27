@@ -16,9 +16,13 @@ import {
 	Vector4,
 	type Texture,
 } from 'three';
-import { createBubbleNativeMaterial, readBubbleNative, type FurnitureBubbleNative } from './bubbleNativeShader.js';
+import { createBubbleNativeMaterial, EFFECT_UV1_ATTRIBUTE, readBubbleNative, type FurnitureBubbleNative } from './bubbleNativeShader.js';
+import { readFurnitureEffectNeon, type FurnitureEffectNeon } from './effectNeonShader.js';
+import { readFurnitureEffectDiamond, type FurnitureEffectDiamond } from './effectDiamondShader.js';
+import { readEffectDripping, type FurnitureEffectDripping } from './effectDrippingShader.js';
+import { createEffectMultiMaterial, readFurnitureEffectMulti, type FurnitureEffectMulti } from './effectMultiShader.js';
 
-export const EFFECT_UV1_ATTRIBUTE = 'effectUv1';
+export { EFFECT_UV1_ATTRIBUTE };
 
 interface EffectBubble {
 	mode: 'simple' | 'edge' | 'simple-edge' | 'native';
@@ -76,7 +80,7 @@ interface EffectGlow {
 }
 
 export interface FurnitureEffect {
-	family: 'bubble' | 'effect-base' | 'fake-glow';
+	family: 'bubble' | 'effect-base' | 'fake-glow' | 'effect-multi' | 'effect-neon' | 'effect-diamond' | 'effect-fake-pbr' | 'effect-dripping';
 	version: 1;
 	textureSRGB: [boolean, boolean, boolean, boolean];
 	textureNearest: [boolean, boolean, boolean, boolean];
@@ -84,6 +88,11 @@ export interface FurnitureEffect {
 	bubble?: EffectBubble;
 	base?: EffectBase;
 	glow?: EffectGlow;
+	multi?: FurnitureEffectMulti;
+	neon?: FurnitureEffectNeon;
+	diamond?: FurnitureEffectDiamond;
+	fakePbr?: { color: [number, number, number] };
+	dripping?: FurnitureEffectDripping;
 }
 
 function finiteArray(value: unknown, length: number): boolean {
@@ -99,6 +108,16 @@ export function readFurnitureEffect(value: unknown): FurnitureEffect | null {
 
 	const e = value as Record<string, unknown>;
 	if (e.version !== 1 || e.vertexMask !== 'none') return null;
+	if (e.family === 'effect-fake-pbr') {
+		const p = (value as FurnitureEffect).fakePbr;
+		return p && finiteArray(p.color, 3) && p.color.every((v) => v >= 0) ? value as FurnitureEffect : null;
+	}
+	if (e.family === 'effect-dripping') return readEffectDripping(e.dripping) ? value as FurnitureEffect : null;
+	if (e.fakePbr !== undefined || e.dripping !== undefined) return null;
+	if (e.family === 'effect-multi') return readFurnitureEffectMulti(e.multi) ? value as FurnitureEffect : null;
+	if (e.family === 'effect-neon') return readFurnitureEffectNeon(e.neon) ? value as FurnitureEffect : null;
+	if (e.family === 'effect-diamond') return readFurnitureEffectDiamond(e.diamond) ? value as FurnitureEffect : null;
+	if (e.multi !== undefined || e.neon !== undefined || e.diamond !== undefined) return null;
 
 	for (const key of ['textureSRGB', 'textureNearest']) {
 		if (
@@ -252,6 +271,11 @@ export function createEffectMaterial(
 	noise2: Texture | null = null,
 	nativeSources: Partial<Record<string, Texture | null>> = {},
 ): MeshBasicMaterial {
+	if (effect.multi) {
+		const material = createEffectMultiMaterial(effect.multi, nativeSources);
+		material.userData.effect = effect;
+		return material;
+	}
 	if (effect.bubble?.native) {
 		const material = createBubbleNativeMaterial(effect.bubble.native, { ...nativeSources, D: diffuse, O: second, T: third });
 		material.userData.effect = effect;

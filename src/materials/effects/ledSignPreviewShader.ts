@@ -4,6 +4,7 @@ import {
 	LinearFilter,
 	LinearMipmapLinearFilter,
 	MeshBasicMaterial,
+	MeshLambertMaterial,
 	NearestFilter,
 	NoColorSpace,
 	RepeatWrapping,
@@ -27,6 +28,7 @@ export interface FurnitureLEDSignPreview {
 	version: 1;
 	family: 'led-sign-scroll';
 	requiredUv: number[];
+	litBase?: boolean;
 	scalars: Record<string, number>;
 	colors: Record<string, [number, number, number, number]>;
 	textures: Record<string, LEDTexture>;
@@ -67,7 +69,8 @@ export function readFurnitureLEDSignPreview(value: unknown): FurnitureLEDSignPre
 		)
 	) return null;
 	if (
-		p.colors.Color!.some((value) => value !== 0) ||
+		(p.litBase !== undefined && typeof p.litBase !== 'boolean') ||
+		(!p.litBase && p.colors.Color!.some((value) => value !== 0)) ||
 		p.scalars.Opacity! < 0 ||
 		p.scalars.Opacity! > 1
 	) return null;
@@ -90,7 +93,8 @@ export function readFurnitureLEDSignPreview(value: unknown): FurnitureLEDSignPre
 	return p;
 }
 
-const colorCore = /* glsl */ `
+const colorCore = (lit: boolean) => /* glsl */ `
+${lit ? 'vec3 ledEmission;' : ''}
 {
 // The source vertex-interpolated effect time is frozen at zero. Logo UV BA
 // and Scroll Scale/Speed BA are panners, not constant UV offsets.
@@ -105,12 +109,13 @@ vec3 axis=vec3(.57735026919);
 float hue=ledLogoHueShift*6.28318530718;
 logo=logo*cos(hue)+cross(axis,logo)*sin(hue)+axis*dot(axis,logo)*(1.0-cos(hue));
 float scroll=texture2D(ledO,vLEDUV*ledScroll_Scale_Speed.xy).r;
-diffuseColor.rgb=logo*mix(ledMin_Scroll,ledMax_Scroll,scroll)*ledEmissiveColor.rgb*ledEmissive_Amount;
+vec3 emission=logo*mix(ledMin_Scroll,ledMax_Scroll,scroll)*ledEmissiveColor.rgb*ledEmissive_Amount;
+${lit ? 'ledEmission=emission; diffuseColor.rgb=clamp(ledColor.rgb,0.0,1.0);' : 'diffuseColor.rgb=emission;'}
 diffuseColor.a=ledOpacity;
 }
 `;
 
-export function createLEDSignPreviewMaterial(config: FurnitureLEDSignPreview, textures: Partial<Record<string, Texture | null>>): MeshBasicMaterial {
+export function createLEDSignPreviewMaterial(config: FurnitureLEDSignPreview, textures: Partial<Record<string, Texture | null>>): MeshBasicMaterial | MeshLambertMaterial {
 	if (!readFurnitureLEDSignPreview(config)) throw new Error('LEDSign invalid source contract');
 
 	const sampling: Record<string, Texture> = {};
@@ -133,7 +138,8 @@ export function createLEDSignPreviewMaterial(config: FurnitureLEDSignPreview, te
 		sampling[role] = texture;
 	}
 
-	const material = new MeshBasicMaterial({
+	const Material = config.litBase ? MeshLambertMaterial : MeshBasicMaterial;
+	const material = new Material({
 		transparent: true,
 		depthWrite: false,
 		side: DoubleSide,
@@ -162,8 +168,9 @@ export function createLEDSignPreviewMaterial(config: FurnitureLEDSignPreview, te
 			'#include <begin_vertex>',
 			'#include <begin_vertex>\nvLEDUV=uv;',
 		);
-		shader.fragmentShader = uniforms + shader.fragmentShader.replace('#include <map_fragment>', colorCore);
+		shader.fragmentShader = uniforms + shader.fragmentShader.replace('#include <map_fragment>', colorCore(!!config.litBase));
+		if (config.litBase) shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += ledEmission;');
 	};
-	material.customProgramCacheKey = () => 'led-sign-scroll-static-v1';
+	material.customProgramCacheKey = () => config.litBase ? 'led-sign-scroll-lit-base-v1' : 'led-sign-scroll-static-v1';
 	return material;
 }

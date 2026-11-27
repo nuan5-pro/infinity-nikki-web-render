@@ -220,7 +220,10 @@ export function createEditorMaterialPreview(preview: EditorMaterialPreview, slot
 			shader.uniforms.editorSpecular = { value: preview.specular };
 			shader.fragmentShader = shader.fragmentShader
 				.replace('#include <common>', '#include <common>\nuniform float editorSpecular;')
-				.replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.specularColor *= editorSpecular; material.specularF90 *= editorSpecular;');
+				.replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
+material.specularColor *= editorSpecular;
+material.specularColorBlended = mix(material.specularColor, diffuseColor.rgb, metalnessFactor);
+material.specularF90 *= mix(editorSpecular, 1.0, metalnessFactor);`);
 		}
 		const declarations: string[] = [];
 		const vertex: string[] = [];

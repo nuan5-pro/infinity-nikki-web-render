@@ -213,7 +213,7 @@ describe('native foliage role transfer', () => {
 		}
 	});
 
-	it('captures cycle coordinates before coverage while retaining its one-mip atlas', async () => {
+	it.each([false, true])('retains its one-mip cycle atlas, with additive glow=%s', async (cycleGlow) => {
 		const input = homeConfig();
 		delete input.home!.gradient;
 		input.home!.specularTexture = false;
@@ -235,6 +235,22 @@ describe('native foliage role transfer', () => {
 				addressY: 'TA_Clamp',
 			},
 		};
+		if (cycleGlow) {
+			input.home!.glow = {
+				day: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+				night: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+				uvSelect: [1, 0, 0, 0],
+				tile: 1,
+				maskTile: 2,
+				addToCycle: true,
+				speeds: [0, 0, 0.1, 0.1],
+				breathSpeed: 0.1,
+				params: [8, 1, 0.2, 1],
+				mask: [1, 0],
+				textureSRGB: [false, false],
+				nearest: [false, false],
+			};
+		}
 		let atlas: Texture | undefined;
 		const resources: FurnitureResourceReader = {
 			read: async () => new Uint8Array(32),
@@ -245,7 +261,7 @@ describe('native foliage role transfer', () => {
 		};
 		await bindFoliageCycleAtlas(input.home!.cycle.atlas, resources);
 		const source = new Texture();
-		const material = createFoliageMaterial(input, source, source, source);
+		const material = createFoliageMaterial(input, source, source, source, null, null, { glow: source, glowMask: source });
 		const shader = {
 			uniforms: {} as Record<string, { value: Texture }>,
 			vertexShader: ShaderLib.standard.vertexShader,
@@ -260,6 +276,12 @@ describe('native foliage role transfer', () => {
 			expect(coverage).toBeLessThan(fragment.indexOf('textureGrad(foliageTintMap, foliageCycleUv,'));
 			expect(fragment).not.toContain('dFdx(vFoliageSpecularUv)');
 			expect(shader.uniforms.foliageTintMap!.value.generateMipmaps).toBe(false);
+			if (cycleGlow) {
+				expect(fragment.indexOf('dFdx(foliageGlowMaskUv)')).toBeLessThan(coverage);
+				expect(fragment.match(/textureGrad\(foliageGlow(?:Mask)?Map,/g)).toHaveLength(2);
+				expect(fragment).toContain('foliageCycleBase + foliageGlowContribution');
+				expect(fragment).toContain('vec3 foliageEmission = foliageCycleBase;');
+			}
 		} finally {
 			material.dispose();
 			source.dispose();

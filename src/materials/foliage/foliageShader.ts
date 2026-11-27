@@ -17,6 +17,7 @@ import {
 	Vector4,
 	type Texture,
 } from 'three';
+import { nativeSpecular } from '../nativeSpecular.js';
 import type { FurnitureRawReference } from '../../furniture/types.js';
 import type { FurnitureResourceReader } from '../../resources/resources.js';
 
@@ -155,7 +156,7 @@ export interface FurnitureFoliageHome {
 	opacityMask: number;
 	specularTexture: boolean;
 	specularConstant?: [number, number, number];
-	coverage?: { mode: 'uco-static-noise-zero'; cutoff: number };
+	coverage?: { mode: 'uco-static-noise-zero' | 'uco-view-noise-zero'; cutoff: number };
 	cycle?: {
 		uv: 1;
 		width: number;
@@ -174,6 +175,8 @@ export interface FurnitureFoliageHome {
 	};
 	glow?: {
 		maskConstant?: number;
+		maskTile?: number;
+		addToCycle?: boolean;
 		day: [[number, number, number], [number, number, number], [number, number, number]];
 		night: [[number, number, number], [number, number, number], [number, number, number]];
 		uvSelect: [number, number, number, number];
@@ -273,7 +276,7 @@ export function readFurnitureFoliage(value: unknown): FurnitureFoliage | null {
 
 			const coverage = home.coverage as Record<string, unknown>;
 			if (
-				coverage.mode !== 'uco-static-noise-zero' ||
+				(coverage.mode !== 'uco-static-noise-zero' && coverage.mode !== 'uco-view-noise-zero') ||
 				typeof coverage.cutoff !== 'number' ||
 				!Number.isFinite(coverage.cutoff) ||
 				coverage.cutoff < 0 ||
@@ -379,6 +382,10 @@ export function readFurnitureFoliage(value: unknown): FurnitureFoliage | null {
 				glow.maskConstant !== undefined &&
 				(typeof glow.maskConstant !== 'number' || !Number.isFinite(glow.maskConstant))
 			) return null;
+			if (glow.maskTile !== undefined && (typeof glow.maskTile !== 'number' ||
+				!Number.isFinite(glow.maskTile) || glow.maskTile <= 0)) return null;
+			if (glow.addToCycle !== undefined && (typeof glow.addToCycle !== 'boolean' ||
+				(glow.addToCycle && !home.cycle))) return null;
 
 			for (const key of ['day', 'night']) {
 				const colors = glow[key];
@@ -605,6 +612,7 @@ export function createFoliageMaterial(
 				shader.uniforms.foliageGlowMap = { value: glowMap };
 				shader.uniforms.foliageGlowMaskMap = { value: glowMaskMap };
 				shader.uniforms.foliageGlowTile = { value: home.glow.tile };
+				shader.uniforms.foliageGlowMaskTile = { value: home.glow.maskTile ?? 1 };
 				shader.uniforms.foliageGlowColors = {
 					value: home.glow.night.map((color) => new Vector3(...color)),
 				};
@@ -654,9 +662,30 @@ vFoliageHighlight = instanceColor.rgb;
 		const detail = (source: string, simple = '') =>
 			`\n#ifndef EDITOR_SIMPLE_FOLIAGE\n${source}\n#else\n${simple}\n#endif\n`;
 
+		const cycleGlow = home?.glow?.addToCycle === true;
+		const sampleGlow = home?.glow ? `
+vec3 foliageGlowChannels = ${cycleGlow
+	? 'textureGrad(foliageGlowMap, foliageGlowUv, foliageGlowDx, foliageGlowDy).rgb'
+	: 'texture2D(foliageGlowMap, vFoliageOriginalUv * foliageGlowTile).rgb'};
+vec3 foliageGlowColor = foliageGlowChannels.r * foliageGlowColors[0] + foliageGlowChannels.g * foliageGlowColors[1] + foliageGlowChannels.b * foliageGlowColors[2];
+float foliageGlowMask = ${home.glow.maskConstant !== undefined
+	? 'foliageGlowMaskConstant'
+	: cycleGlow
+		? 'textureGrad(foliageGlowMaskMap, foliageGlowMaskUv, foliageGlowMaskDx, foliageGlowMaskDy).r'
+		: 'texture2D(foliageGlowMaskMap, vFoliageOriginalUv * foliageGlowMaskTile).r'};
+// At native time zero the triangular breath oscillator is at its peak.
+float foliageBreathWeight = clamp(1.0 - foliageGlowParams.z, 0.0, 1.0);
+float foliageBrightness = mix(foliageGlowParams.x, foliageGlowParams.x * foliageGlowParams.y, foliageBreathWeight);
+vec3 foliageGlowContribution = foliageGlowColor * foliageGlowMask * foliageBrightness;` : '';
+
 		// Keep the original sampling gradients before coverage can discard a lane.
 		const samplingGradients = `
 vec2 foliageUvDx = dFdx(vFoliageUv), foliageUvDy = dFdy(vFoliageUv);
+${cycleGlow ? `
+vec2 foliageGlowUv = vFoliageOriginalUv * foliageGlowTile;
+vec2 foliageGlowMaskUv = vFoliageOriginalUv * foliageGlowMaskTile;
+vec2 foliageGlowDx = dFdx(foliageGlowUv), foliageGlowDy = dFdy(foliageGlowUv);
+vec2 foliageGlowMaskDx = dFdx(foliageGlowMaskUv), foliageGlowMaskDy = dFdy(foliageGlowMaskUv);` : ''}
 ${home?.gradient ? `
 float foliageColumns = floor(foliageGrid.x);
 vec2 foliageCell = vec2(mod(foliageRaw, foliageColumns), floor(foliageRaw / foliageColumns));
@@ -669,7 +698,13 @@ float foliageCycleIndex = mix(foliageCycleParams.y + 0.5, foliageCycleParams.w +
 vec2 foliageCycleUv = vec2(vFoliageCycleU, foliageCycleIndex / foliageCycleParams.x);
 vec2 foliageCycleDx = dFdx(foliageCycleUv), foliageCycleDy = dFdy(foliageCycleUv);` : ''}
 ${home?.specularTexture && !home.specularConstant ? detail('vec2 foliageSpecularDx = dFdx(vFoliageSpecularUv), foliageSpecularDy = dFdy(vFoliageSpecularUv);') : ''}`;
-		const coverage = home
+		const viewCoverage = home?.coverage?.mode === 'uco-view-noise-zero';
+		const coverage = viewCoverage ? `
+vec3 leafNormal = normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition)));
+vec3 leafView = isOrthographic ? vec3(0.0, 0.0, 1.0) : normalize(vViewPosition);
+float leafEdge = 1.0 - clamp(abs(dot(leafView, leafNormal)), 0.0, 1.0);
+float foliageUcoCoverage = clamp(4.0 * (diffuseColor.a * (1.0 - leafEdge * leafEdge) - 0.75), 0.0, 1.0);
+if (foliageUcoCoverage < foliageUcoCutoff) discard;` : home
 			? home.coverage
 				? 'float foliageUcoCoverage = clamp(2.0 * (2.0 * (diffuseColor.a - 0.5) + 0.0 - 0.5), 0.0, 1.0);\nif (foliageUcoCoverage < foliageUcoCutoff) discard;'
 				: 'if (diffuseColor.a < foliageCoverageCutoff) discard;'
@@ -709,7 +744,9 @@ ${
 	home.cycle
 		? `
 vec3 foliageCycleColor = textureGrad(foliageTintMap, foliageCycleUv, foliageCycleDx, foliageCycleDy).rgb;
-diffuseColor.rgb = clamp(mix(foliageAlbedo, foliageAlbedo * foliageCycleColor, foliagePacked.a), 0.0, 1.0);`
+vec3 foliageCycleBase = mix(foliageAlbedo, foliageAlbedo * foliageCycleColor, foliagePacked.a);
+${cycleGlow ? sampleGlow : ''}
+diffuseColor.rgb = clamp(foliageCycleBase${cycleGlow ? ' + foliageGlowContribution' : ''}, 0.0, 1.0);`
 		: ''
 }
 ${detail(
@@ -776,6 +813,7 @@ ${
 		? `uniform sampler2D foliageGlowMap;
 uniform sampler2D foliageGlowMaskMap;
 uniform float foliageGlowTile;
+uniform float foliageGlowMaskTile;
 uniform vec3 foliageGlowColors[3];
 uniform vec4 foliageGlowParams;
 uniform vec2 foliageGlowVertexMask;`
@@ -841,18 +879,12 @@ normal *= faceDirection;
 			.replace(
 				'#include <emissivemap_fragment>',
 				detail(home
-					? `vec3 foliageEmission = foliageEmissive * foliageAlbedo;
+					? `vec3 foliageEmission = ${cycleGlow ? 'foliageCycleBase' : 'foliageEmissive * foliageAlbedo'};
 ${
 	home.glow
-		? `
-vec3 foliageGlowChannels = texture2D(foliageGlowMap, vFoliageOriginalUv * foliageGlowTile).rgb;
-vec3 foliageGlowColor = foliageGlowChannels.r * foliageGlowColors[0] + foliageGlowChannels.g * foliageGlowColors[1] + foliageGlowChannels.b * foliageGlowColors[2];
-float foliageGlowMask = ${home.glow.maskConstant !== undefined ? 'foliageGlowMaskConstant' : 'texture2D(foliageGlowMaskMap, vFoliageOriginalUv).r'};
-// Native time=0: abs(fract(time*speed)-.5)*2 is exactly 1, not a guessed mean.
-float foliageBreathWeight = clamp(1.0 - foliageGlowParams.z, 0.0, 1.0);
-float foliageBrightness = mix(foliageGlowParams.x, foliageGlowParams.x * foliageGlowParams.y, foliageBreathWeight);
-foliageEmission += foliageGlowColor * foliageGlowMask * foliageBrightness;
-foliageEmission *= mix(vec3(1.0), foliageAlbedo, foliageGlowParams.w);
+		? `${cycleGlow ? '' : `${sampleGlow}
+foliageEmission += foliageGlowContribution;
+foliageEmission *= mix(vec3(1.0), foliageAlbedo, foliageGlowParams.w);`}
 float foliageInverseRed = 1.0 - vFoliageAlpha;
 float foliageGlowRedMask = foliageInverseRed > 0.0 ? pow(foliageInverseRed, foliageGlowVertexMask.x) : 0.0;
 foliageEmission *= mix(1.0, foliageGlowRedMask, foliageGlowVertexMask.y);`
@@ -864,10 +896,7 @@ mix(vec3(1.0), foliageAlbedo, foliageEmissiveBaseColor), vec3(0.0)) * vFoliageHi
 			)
 			.replace(
 				'#include <lights_physical_fragment>',
-				ShaderChunk.lights_physical_fragment.replace(
-					'material.specularColor = vec3( 0.04 );',
-					'material.specularColor = vec3( 0.08 * foliageSpecular );',
-				),
+				nativeSpecular('foliageSpecular'),
 			)
 			.replace(
 				'#include <aomap_fragment>',
@@ -878,6 +907,6 @@ mix(vec3(1.0), foliageAlbedo, foliageEmissiveBaseColor), vec3(0.0)) * vFoliageHi
 			);
 	};
 	material.customProgramCacheKey = () =>
-		`furniture_${config.family}_v3_${!!normalMap}_${nativeNormal}_${!!home?.gradient}_${!!home?.cycle}_${!!home?.specularTexture}_${!!home?.specularConstant}_${!!home?.glow}_${home?.glow?.maskConstant !== undefined}_${home?.coverage?.mode ?? 'ordinary'}`;
+		`furniture_${config.family}_v3_${!!normalMap}_${nativeNormal}_${!!home?.gradient}_${!!home?.cycle}_${!!home?.specularTexture}_${!!home?.specularConstant}_${!!home?.glow}_${home?.glow?.maskConstant !== undefined}_${!!home?.glow?.addToCycle}_${home?.coverage?.mode ?? 'ordinary'}`;
 	return material;
 }

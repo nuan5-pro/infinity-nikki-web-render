@@ -9,12 +9,14 @@ import {
 	type MeshStandardMaterial,
 	type Texture,
 } from 'three';
+import { nativeSpecular } from '../nativeSpecular.js';
 import {
 	readFurnitureSurfaceLampPreview,
 	surfaceLampPreviewMembership,
 	SURFACE_LAMP_GLSL,
 	type FurnitureSurfaceLamp,
 } from './surfaceLampShader.js';
+import { installInteractGlint, readInteractGlint, type SurfaceInteractGlint } from './interactGlintShader.js';
 
 const surfaceFamilies = [
 	'home-opaque-hbc',
@@ -31,12 +33,17 @@ const surfaceFamilies = [
 	'home-hbc',
 	'translucent-hbc',
 	'triplanar-hbc',
+	'interact-atlas',
+	'interact-glint',
 ] as const;
 
 export interface FurnitureSurface {
 	translucent?: SurfaceTranslucent;
 	hbcEmission?: number;
+	homeHbcBaseEmission?: [number, number];
 	homeUv?: { isWall: number; mirror: number; transform: [number, number, number, number] };
+	diffuseAtlas?: [number, number];
+	interactGlint?: SurfaceInteractGlint;
 	detail?: {
 		key: string;
 		uvWeights: [number, number, number, number];
@@ -123,6 +130,14 @@ export function readFurnitureSurface(value: unknown): FurnitureSurface | null {
 
 	const surface = value as Record<string, unknown>;
 	if (!surfaceFamilies.some((family) => family === surface.family)) return null;
+	if (surface.family === 'interact-atlas' || surface.diffuseAtlas !== undefined) {
+		const grid = surface.diffuseAtlas;
+		if (surface.family !== 'interact-atlas' || !Array.isArray(grid) || grid.length !== 2 ||
+			!grid.every((n) => Number.isInteger(n) && n > 0) || grid[0] * grid[1] > 256) return null;
+	}
+	if (surface.family === 'interact-glint' || surface.interactGlint !== undefined) {
+		if (surface.family !== 'interact-glint' || !readInteractGlint(surface.interactGlint)) return null;
+	}
 
 	if (surface.family === 'translucent-hbc') {
 		const t = surface.translucent as Record<string, unknown> | undefined;
@@ -254,6 +269,13 @@ export function readFurnitureSurface(value: unknown): FurnitureSurface | null {
 	}
 
 	if (surface.vertexEmissive !== undefined && surface.vertexEmissive !== 'source-blue') return null;
+	if (surface.homeHbcBaseEmission !== undefined && (
+		surface.family !== 'home-hbc' || !Array.isArray(surface.homeHbcBaseEmission) ||
+		surface.homeHbcBaseEmission.length !== 2 || !surface.homeHbcBaseEmission.every(numeric) ||
+		surface.homeHbcBaseEmission[0] < 0 || surface.homeHbcBaseEmission[1] < 0 || surface.homeHbcBaseEmission[1] > 1 ||
+		surface.vertexEmissive !== undefined || surface.lamp !== undefined ||
+		surface.emissiveCore !== undefined || surface.emissiveOuter !== undefined || surface.emissiveParams !== undefined
+	)) return null;
 	if (
 		surface.lamp !== undefined &&
 		((surface.family !== 'opaque-standard' && surface.family !== 'opaque-lightmass') ||
@@ -298,13 +320,13 @@ export function readFurnitureSurface(value: unknown): FurnitureSurface | null {
 }
 
 /** Furniture surface core only; Three.js continues to own lighting/shadows and instancing. */
-export function applySurfaceShader(material: MeshStandardMaterial, surface: FurnitureSurface, orm: Texture | null, tint: Texture | null): void {
+export function applySurfaceShader(material: MeshStandardMaterial, surface: FurnitureSurface, orm: Texture | null, tint: Texture | null, glintMap?: Texture | null): void {
 	const overlay =
 		surface.family === 'home-opaque-hbc' ||
 		surface.family === 'home-opaque-pattern' ||
 		surface.family === 'opaque-hbc' ||
 		surface.family === 'home-hbc';
-	const postTint = surface.family === 'home-opaque-pattern' || surface.family === 'home-opaque-multiply';
+	const postTint = surface.family === 'home-opaque-pattern' || surface.family === 'home-opaque-multiply' || !!surface.interactGlint;
 	const staticSurfaceCore = surface.family === 'home-opaque-hbc' || surface.family === 'home-cloth';
 	const opaque = surface.family !== 'home-cloth';
 	const coverage = surface.coverage === 'diffuse-alpha';
@@ -391,6 +413,10 @@ export function applySurfaceShader(material: MeshStandardMaterial, surface: Furn
 		shader.uniforms.homeTintMap = { value: tintMap };
 		shader.uniforms.homeColor = { value: new Vector3(...surface.color) };
 		shader.uniforms.homeUvScale = { value: surface.uvScale };
+		if (surface.diffuseAtlas) {
+			shader.uniforms.homeDiffuseAtlas = { value: new Vector2(...surface.diffuseAtlas) };
+			shader.uniforms.surfaceAtlasRaw = { value: 0 };
+		}
 		shader.uniforms.homeUvOffset = { value: new Vector2(...surface.uvOffset) };
 		shader.uniforms.homeNormalUvScale = { value: surface.normalUvScale };
 		shader.uniforms.homeTintUvBlend = { value: surface.tintUvBlend };
@@ -410,6 +436,7 @@ export function applySurfaceShader(material: MeshStandardMaterial, surface: Furn
 			value: new Vector3(...(surface.emissiveParams ?? [1, 1, 1])),
 		};
 		shader.uniforms.homeHbcEmission = { value: surface.hbcEmission ?? 0 };
+		if (surface.homeHbcBaseEmission) shader.uniforms.homeHbcBaseEmission = { value: new Vector2(...surface.homeHbcBaseEmission) };
 		if (lamp) {
 			shader.uniforms.homeUseDESLamp = { value: lamp.useDESLamp };
 			shader.uniforms.homeLampMembership = { value: lampMembership };
@@ -472,13 +499,19 @@ ${SURFACE_LAMP_GLSL}`
 }
 vec4 furnitureOrm;
 vec3 furniturePreTintBase;
+${surface.homeHbcBaseEmission ? 'uniform vec2 homeHbcBaseEmission;' : ''}
+${surface.diffuseAtlas ? 'uniform vec2 homeDiffuseAtlas;\nuniform float surfaceAtlasRaw;' : ''}
 vec3 furnitureSurfaceBase;`,
 			)
 		// Instance highlight colors multiply the finished surface, not the Overlay input.
 			.replace('#include <color_fragment>', '')
 			.replace(
 				'#include <map_fragment>',
-				`${ShaderChunk.map_fragment.split('vMapUv').join('vSurfaceUv')}
+				`${surface.diffuseAtlas ? `
+float surfaceAtlasRow = floor(surfaceAtlasRaw / homeDiffuseAtlas.x);
+vec2 surfaceAtlasCell = vec2(surfaceAtlasRaw - surfaceAtlasRow * homeDiffuseAtlas.x, surfaceAtlasRow);
+vec2 surfaceAtlasUV = (vSurfaceUv + surfaceAtlasCell) / homeDiffuseAtlas;` : ''}
+${ShaderChunk.map_fragment.split('vMapUv').join(surface.diffuseAtlas ? 'surfaceAtlasUV' : 'vSurfaceUv')}
 furnitureOrm = ${orm ? 'texture2D(homeOrmMap, vSurfaceUv)' : 'vec4(1.0, 1.0, 0.0, 0.0)'};
 furniturePreTintBase = diffuseColor.rgb;
 ${
@@ -529,6 +562,7 @@ diffuseColor.a = 1.0;
 					'vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;',
 					`vec2 normalRG = texture2D(normalMap, vSurfaceUv * homeNormalUvScale).rg * 2.0 - 1.0;
 vec3 mapN = vec3(normalRG, sqrt(max(1.0 - dot(normalRG, normalRG), 0.0)));` +
+						(surface.interactGlint ? '\ninteractNormalSlope = clamp(dot(normalRG, normalRG), 0.0, 1.0);' : '') +
 						(staticSurfaceCore
 							? ''
 							: '\nmapN = mix(vec3(0.0, 0.0, 1.0), mapN, homeNormalIntensity);'),
@@ -537,15 +571,15 @@ vec3 mapN = vec3(normalRG, sqrt(max(1.0 - dot(normalRG, normalRG), 0.0)));` +
 		if (surface.specular) {
 			shader.fragmentShader = shader.fragmentShader.replace(
 				'#include <lights_physical_fragment>',
-				ShaderChunk.lights_physical_fragment.replace(
-					'material.specularColor = vec3( 0.04 );',
-					`float sourceSpecular = clamp(mix(homeSpecular.x, clamp(dot(furnitureSurfaceBase, vec3(0.5)), 0.0, 1.0), homeSpecular.y), 0.0, 1.0);
-material.specularColor = vec3(0.08 * sourceSpecular);`,
-				),
+				nativeSpecular('mix(homeSpecular.x, clamp(dot(furnitureSurfaceBase, vec3(0.5)), 0.0, 1.0), homeSpecular.y)'),
 			);
 		}
 
-		if (vertexEmissive) {
+		if (surface.homeHbcBaseEmission) {
+			shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>',
+				`totalEmissiveRadiance = max(furniturePreTintBase * homeHbcBaseEmission.x *
+mix(vec3(1.0), furnitureSurfaceBase, homeHbcBaseEmission.y), vec3(0.0));`);
+		} else if (vertexEmissive) {
 			// Native COLOR.b is independent of Three instance highlight/vertexColors.
 			// Use the finished preclamp base, including Home Overlay/Multiply ordering.
 			shader.fragmentShader = shader.fragmentShader.replace(
@@ -567,6 +601,7 @@ totalEmissiveRadiance = max(sourceEmission * homeEmissiveParams.z, vec3(0.0));`,
 		}
 	};
 	material.customProgramCacheKey = () =>
-		`furniture_surface_v5_${surface.family}_${!!orm}_${!!tint}_${coverage}_${!!surface.specular}_${emissive}_${vertexEmissive}_${!!lamp}_${surface.hbcEmission !== undefined}`;
+		`furniture_surface_v5_${surface.family}_${!!orm}_${!!tint}_${coverage}_${!!surface.specular}_${emissive}_${vertexEmissive}_${!!lamp}_${surface.hbcEmission !== undefined}_${!!surface.homeHbcBaseEmission}`;
+	if (surface.interactGlint) installInteractGlint(material, surface.interactGlint, glintMap);
 	material.needsUpdate = true;
 }

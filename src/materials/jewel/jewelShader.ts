@@ -21,6 +21,7 @@ import {
 } from './jewelryMaskedShader.js';
 import { jewelrySimpleColorCore, jewelrySimpleRoles } from './jewelrySimplePreview.js';
 import { nativeWorldFrameGLSL } from '../nativeWorldFrame.js';
+import { blueCrystalGlintCore, fakeTransparentGlassCore, jewelGlassInteriorDeclarations, jewelryOrnamentCore } from './jewelFPP23Shader.js';
 
 interface JewelTexture {
 	parameter: string;
@@ -42,17 +43,23 @@ export interface FurnitureJewel {
 	family:
 		| 'jewel'
 		| 'blue-crystal'
+		| 'blue-crystal-glint'
+		| 'blue-crystal-translucent'
+		| 'fake-transparent-glass'
 		| 'opaque-crystal'
 		| 'opaque-crystal-cube'
 		| 'jewelry-matcap'
+		| 'jewelry-ornament-lines'
+		| 'jewelry-ornament-caustics'
 		| 'pearl-matcap'
-		| 'opal';
+		| 'opal'
+		| 'opal-skin-parallax';
 	rgbReflection?: boolean;
 	diffuseRefract?: boolean;
 	faceNormal?: boolean;
 	emissionOnly?: boolean;
-	alphaMode: 'constant' | 'diffuse-a' | 'diffuse-r' | 'jewelry-r-a' | 'pearl-a-circle' | 'opal-a';
-	blend: 'opaque' | 'masked';
+	alphaMode: 'constant' | 'diffuse-a' | 'diffuse-r' | 'jewelry-r-a' | 'pearl-a-circle' | 'opal-a' | 'opal-parallax-a' | 'blue-crystal-fresnel';
+	blend: 'opaque' | 'masked' | 'translucent';
 	alphaCutoff: number;
 	scalars: Record<string, number>;
 	colors: Record<string, [number, number, number, number]>;
@@ -67,14 +74,20 @@ export function readFurnitureJewel(value: unknown): FurnitureJewel | null {
 		![
 			'jewel',
 			'blue-crystal',
+			'blue-crystal-glint',
+			'blue-crystal-translucent',
+			'fake-transparent-glass',
 			'opaque-crystal',
 			'opaque-crystal-cube',
 			'jewelry-matcap',
+			'jewelry-ornament-lines',
+			'jewelry-ornament-caustics',
 			'pearl-matcap',
 			'opal',
+			'opal-skin-parallax',
 		].includes(jewel.family) ||
-		!['constant', 'diffuse-a', 'diffuse-r', 'jewelry-r-a', 'pearl-a-circle', 'opal-a'].includes(jewel.alphaMode) ||
-		!['opaque', 'masked'].includes(jewel.blend) ||
+		!['constant', 'diffuse-a', 'diffuse-r', 'jewelry-r-a', 'pearl-a-circle', 'opal-a', 'opal-parallax-a', 'blue-crystal-fresnel'].includes(jewel.alphaMode) ||
+		!['opaque', 'masked', 'translucent'].includes(jewel.blend) ||
 		!Number.isFinite(jewel.alphaCutoff) ||
 		!jewel.scalars ||
 		!jewel.colors ||
@@ -82,9 +95,32 @@ export function readFurnitureJewel(value: unknown): FurnitureJewel | null {
 		!Array.isArray(jewel.requiredUv) ||
 		!jewel.requiredUv.every((channel) => Number.isInteger(channel) && channel >= 0 && channel <= 3)
 	) return null;
+	const variants = {
+		'fake-transparent-glass': ['opaque', 'constant', ['D', 'N', 'O', 'D1', 'N1', 'S']],
+		'blue-crystal-glint': ['opaque', 'constant', ['D', 'N', 'O', 'T', 'D1', 'B']],
+		'blue-crystal-translucent': ['translucent', 'blue-crystal-fresnel', ['D', 'N', 'O', 'T', 'D1', 'B']],
+		'jewelry-ornament-lines': ['masked', 'jewelry-r-a', ['D', 'N', 'O', 'T', 'D1', 'N1', 'O1', 'D2', 'N2', 'O2', 'B', 'S', 'C', 'M']],
+		'jewelry-ornament-caustics': ['masked', 'jewelry-r-a', ['D', 'N', 'O', 'T', 'N1', 'D2', 'O2', 'S', 'C', 'M']],
+		'opal-skin-parallax': ['masked', 'opal-parallax-a', ['D', 'N', 'O', 'T', 'B', 'C', 'D1']],
+	} as const;
+	if (jewel.family in variants) {
+		const [blend, alphaMode, roles] = variants[jewel.family as keyof typeof variants];
+		if (jewel.blend !== blend || jewel.alphaMode !== alphaMode || jewel.opal ||
+			!roles.every((role) => jewel.textures[role]) ||
+			(jewel.family === 'jewelry-ornament-lines' && ![0, 1, 2].every((uv) => jewel.requiredUv.includes(uv)))) return null;
+		if (jewel.family === 'jewelry-ornament-caustics' &&
+			(![0, 1].every((uv) => jewel.requiredUv.includes(uv)) || Object.keys(jewel.textures).length !== roles.length ||
+				(!!jewel.colors.Caustics_SelectUV?.[2] && !jewel.requiredUv.includes(2)) || !!jewel.colors.Caustics_SelectUV?.[3])) return null;
+	} else if (jewel.blend === 'translucent' || jewel.alphaMode === 'opal-parallax-a' || jewel.alphaMode === 'blue-crystal-fresnel') {
+		return null;
+	}
 	if (
 		!Object.values(jewel.scalars).every((item) => typeof item === 'number' && Number.isFinite(item)) ||
 		!Object.values(jewel.colors).every((item) => Array.isArray(item) && item.length === 4 && item.every(Number.isFinite))
+	) return null;
+	if (
+		jewel.colors.EmissiveTexTiling_2 &&
+		((jewel.family !== 'opaque-crystal' && jewel.family !== 'opaque-crystal-cube') || !jewel.colors.EmissiveTexTiling)
 	) return null;
 	if (
 		'maskedSource' in jewel &&
@@ -194,7 +230,7 @@ vec3 jewelNormal(vec2 rg, float flatten, mat3 frame) {
 vec3 jewelFacingNormal(vec3 normal) {
   return jewelFaceNormal && !gl_FrontFacing ? -normal : normal;
 }
-vec3 jewelCube(sampler2D panorama, vec3 viewDirection, float scale) {
+vec3 jewelCube(sampler2D panorama, vec3 viewDirection, float scale, float bias) {
   vec3 worldDirection = transpose(mat3(viewMatrix))*normalize(viewDirection);
   // The view inverse already produces final editor world, not source GLB axes.
   vec3 nativeDirection = normalize(furnitureNativeWorld(worldDirection));
@@ -202,7 +238,10 @@ vec3 jewelCube(sampler2D panorama, vec3 viewDirection, float scale) {
   // image row j/H=1-theta/pi. GLTF image transport keeps flipY=false.
   float u = atan(-nativeDirection.x,-nativeDirection.z)/6.28318530718;
   float v = 1.0-acos(clamp(nativeDirection.y,-1.0,1.0))/3.14159265359;
-  return texture2D(panorama,vec2(fract(u),v)).rgb*scale;
+  return texture2D(panorama,vec2(fract(u),v),bias).rgb*scale;
+}
+vec3 jewelCube(sampler2D panorama, vec3 viewDirection, float scale) {
+  return jewelCube(panorama,viewDirection,scale,0.0);
 }
 float jewelEdge(vec3 normal, vec3 view, float power) {
   return pow(max(abs(1.0-max(dot(normal,view),0.0)),0.0001),power);
@@ -272,7 +311,7 @@ vec3 emission = colour*jTotalEmissiveIntensity*(1.0-body.a*jUseBaseColorEmissive
 vec3 jewelColor = clamp(base,0.0,1.0)+max(emission,vec3(0));
 `;
 
-const opaqueCore = (cube: boolean) => /* glsl */ `
+const opaqueCore = (cube: boolean, splitEmission: boolean) => /* glsl */ `
 mat3 frame = jewelFrame(normalize(vJewelNormal));
 vec3 view = jewelView();
 vec3 normal = jewelFacingNormal(jewelNormal(texture2D(jewelN,vJewelUV0*jBaseTiling).rg,0.0,frame));
@@ -283,10 +322,9 @@ ${cube ? 'body *= jewelCube(jewelS,mix(-view,reflect(-view,normal),jUseNormalRef
 vec2 emissionUV = jewelUV(jEmissiveSelectUV)+tangentView*(0.05*jEmissive_Depth-0.025);
 vec2 flow = texture2D(jewelO,jewelUV(jEmissiveSelectUV)*jFlowmapTiling.xy).rg*2.0-1.0;
 vec2 flowOffset = flow*jFlowmapIntensity;
-// Time zero retains both actual emission texture samples; BA are panner
-// rates, not a static UV offset. Source animation is explicitly frozen.
-vec3 emission = texture2D(jewelT,emissionUV*jEmissiveTexTiling.xy+flowOffset).rgb;
-emission += texture2D(jewelT,emissionUV*jEmissiveTexTiling.xy+flowOffset).rgb;
+// Panners are frozen at time zero, so coincident UVs need only one sample.
+vec3 emission = ${splitEmission ? '' : '2.0*'}texture2D(jewelT,emissionUV*jEmissiveTexTiling.xy+flowOffset).rgb;
+${splitEmission ? 'emission += texture2D(jewelT,emissionUV*jEmissiveTexTiling_2.xy+flowOffset).rgb;' : ''}
 emission = emission*jEmissiveColor.rgb+body*jEmissiveTintColor.rgb;
 float edge = jewelEdge(normal,view,jFresnel_Setting.x);
 float f = edge*(1.0-jFresnel_Setting.y)+jFresnel_Setting.y;
@@ -411,14 +449,18 @@ vec2 jewelOpalParallax(vec2 uv, vec3 view, mat3 frame) {
 }
 `;
 
-const opalCore = (opal: FurnitureJewel['opal']) => /* glsl */ `
+const opalCore = (opal: FurnitureJewel['opal'], fastParallax = false) => /* glsl */ `
 mat3 frame = ${opal?.parallax ? 'jewelNativeFrame()' : 'jewelFrame(normalize(vJewelNormal))'};
 vec3 view = jewelView();
 float sourceFacing = dot(view,normalize(vJewelNormal));
 float side = jDiffuse_Color_Bleed_Fresnel_Side;
 float bleed = clamp(sourceFacing*clamp(side,0.0,1.0)+(1.0-sourceFacing)*clamp(-side,0.0,1.0)+jDiffuse_Color_Bleed_Fresnel_Offset,0.0,1.0);
 vec3 normal = jewelNormal(texture2D(jewelN,vJewelUV0).rg,1.0-jTop_Layer_Normal_Intensity*bleed,frame);
-vec2 uv = ${opal?.parallax ? 'jewelOpalParallax(vJewelUV0*jUV_Tile,view,frame)' : 'vJewelUV0*jUV_Tile'};
+vec2 uv = vJewelUV0*jUV_Tile;
+${opal?.parallax ? 'uv = jewelOpalParallax(uv,view,frame);' : fastParallax ? `
+vec2 tangentView = vec2(dot(frame[0],view),-dot(frame[1],view));
+vec2 parallax = texture2D(jewelD1,uv).rg;
+uv -= tangentView*jDepth*(1.0-parallax.g)*parallax.r;` : ''}
 vec4 bodySample = texture2D(jewelD,uv);
 vec3 emissiveSample = texture2D(jewelT,uv).rgb;
 float pattern = texture2D(jewelB,vJewelUV0).r;
@@ -428,7 +470,7 @@ float breath = noise>=0.5 ? 1.0+jHolo_Mask_Edge_Softness*(noise*noise-1.0) : jHo
 vec3 emission = mix(jBase_Emissive_Color.rgb,jewelPowPositive(emissiveSample,jEmissiveMapExp)*jEmissiveMapIntensity,breath);
 vec4 orm = texture2D(jewelO,vJewelUV0);
 ${
-	opal?.heightGradient
+	opal?.heightGradient || fastParallax
 		? `
 float heightRatio = clamp(vJewelObjectHeight/jMeshHeight,0.0,1.0);
 float heightWeight = heightRatio>0.0 ? clamp(pow(heightRatio,jVertical_Gradient_Power)*jVertical_Gradient_Mult,0.0,1.0) : 0.0;
@@ -458,6 +500,8 @@ export function createJewelMaterial(
 	if ('preview' in jewel && !readFurnitureJewel(jewel)) throw new Error('[JewelryPreview] invalid declared lightweight preview');
 
 	const simple = jewel.preview === 'jewelry-simple-1';
+	const fastOpal = jewel.family === 'opal-skin-parallax';
+	const height = jewel.opal?.heightGradient || fastOpal;
 	if ('maskedSource' in jewel && !readFurnitureJewel(jewel)) throw new Error('[JewelryMasked] invalid declared opt-in; refusing legacy fallback');
 
 	const masked = jewel.maskedSource
@@ -496,9 +540,9 @@ export function createJewelMaterial(
 	}
 
 	const material = new MeshBasicMaterial({
-		transparent: false,
+		transparent: jewel.blend === 'translucent',
 		opacity: 1,
-		depthWrite: true,
+		depthWrite: jewel.blend !== 'translucent',
 		alphaTest: jewel.blend === 'masked' ? jewel.alphaCutoff : 0,
 		forceSinglePass: true,
 	});
@@ -513,6 +557,10 @@ export function createJewelMaterial(
 		.map(([, value]) => value);
 	material.onBeforeRender = (_renderer, _scene, _camera, geometry, object, group) => {
 		if (masked) masked.bind(_renderer, _scene, _camera, geometry, object, group);
+		if (fastOpal && (geometry.getAttribute('_jewel_object_height')?.itemSize !== 1 ||
+			geometry.getAttribute('_jewel_object_height').count !== geometry.getAttribute('position')?.count)) {
+			throw new Error('[ModelManager][Jewel] missing Gameplay Opal original local height');
+		}
 		if (jewel.opal) {
 			const transport = geometry.userData.ueJewelPrimitiveProof;
 			const ranges = transport?.drawRanges;
@@ -615,6 +663,7 @@ export function createJewelMaterial(
 					!!jewel.emissionOnly,
 					!!jewel.rgbReflection,
 					!!jewel.diffuseRefract,
+					!!jewel.colors.EmissiveTexTiling_2,
 					jewel.opal,
 					Object.keys(jewel.textures)
 						.filter((role) => jewel.textures[role]?.bc5ZeroB)
@@ -625,7 +674,7 @@ export function createJewelMaterial(
 		shader.uniforms.jewelFaceNormal = { value: !!jewel.faceNormal };
 
 		let uniforms = '';
-		const opalDeclarations = `${jewel.opal?.parallax ? 'varying vec3 vJewelTangent;\nvarying float vJewelHandedness;\n' : ''}${jewel.opal?.heightGradient ? 'varying float vJewelObjectHeight;\n' : ''}`;
+		const opalDeclarations = `${jewel.opal?.parallax ? 'varying vec3 vJewelTangent;\nvarying float vJewelHandedness;\n' : ''}${height ? 'varying float vJewelObjectHeight;\n' : ''}`;
 		for (const [key, value] of Object.entries(jewel.scalars)) {
 			const name = parameterName(key);
 			shader.uniforms[name] = { value };
@@ -668,7 +717,7 @@ attribute vec2 uv3;
 #endif
 ` +
 			opalDeclarations +
-			(jewel.opal?.heightGradient ? 'attribute float _jewel_object_height;\n' : '') +
+			(height ? 'attribute float _jewel_object_height;\n' : '') +
 			shader.vertexShader
 				.replace('#if defined ( USE_ENVMAP ) || defined ( USE_SKINNING )', '#if 1')
 				.replace(
@@ -688,7 +737,7 @@ vJewelTangent = normalize(transformedTangent);
 vJewelHandedness = tangent.w*jewelFrameParity;`
 		: ''
 }
-${jewel.opal?.heightGradient ? 'vJewelObjectHeight = _jewel_object_height;' : ''}`,
+${height ? 'vJewelObjectHeight = _jewel_object_height;' : ''}`,
 				);
 		if (masked) {
 			Object.assign(shader.uniforms, masked.uniforms);
@@ -705,20 +754,34 @@ ${jewel.opal?.heightGradient ? 'vJewelObjectHeight = _jewel_object_height;' : ''
 		case 'blue-crystal':
 			core = blueCore(!!jewel.rgbReflection, !!jewel.diffuseRefract);
 			break;
+		case 'blue-crystal-glint':
+		case 'blue-crystal-translucent':
+			core = blueCore(false, false)+blueCrystalGlintCore(jewel.family === 'blue-crystal-translucent');
+			break;
+		case 'fake-transparent-glass':
+			core = fakeTransparentGlassCore;
+			break;
 		case 'opaque-crystal':
-			core = opaqueCore(false);
+			core = opaqueCore(false, !!jewel.colors.EmissiveTexTiling_2);
 			break;
 		case 'opaque-crystal-cube':
-			core = opaqueCore(true);
+			core = opaqueCore(true, !!jewel.colors.EmissiveTexTiling_2);
 			break;
 		case 'jewelry-matcap':
 			core = simple ? jewelrySimpleColorCore : masked ? jewelryMaskedColorCore : jewelryCore;
+			break;
+		case 'jewelry-ornament-lines':
+		case 'jewelry-ornament-caustics':
+			core = jewelryOrnamentCore(jewel.family === 'jewelry-ornament-lines');
 			break;
 		case 'pearl-matcap':
 			core = pearlCore;
 			break;
 		case 'opal':
 			core = opalCore(jewel.opal);
+			break;
+		case 'opal-skin-parallax':
+			core = opalCore(undefined, true);
 			break;
 		}
 
@@ -745,16 +808,21 @@ ${jewel.opal?.heightGradient ? 'vJewelObjectHeight = _jewel_object_height;' : ''
 			alpha = 'bodySample.a*clamp((1.0-length(vJewelUV0-vec2(0.5))*2.222222)*100000.0,0.0,1.0)';
 			break;
 		case 'opal-a':
+		case 'opal-parallax-a':
 			alpha = 'bodySample.a';
+			break;
+		case 'blue-crystal-fresnel':
+			alpha = 'jewelOpacity';
 			break;
 		}
 
 		shader.fragmentShader =
 			uniforms +
 			sharedFragment +
+			(jewel.family === 'fake-transparent-glass' ? jewelGlassInteriorDeclarations : '') +
 			(masked ? jewelryMaskedFragmentDeclarations : '') +
 			(jewel.opal?.parallax ? opalParallax : '') +
-			(jewel.opal?.heightGradient ? 'varying float vJewelObjectHeight;\n' : '') +
+			(height ? 'varying float vJewelObjectHeight;\n' : '') +
 			shader.fragmentShader;
 		shader.fragmentShader = shader.fragmentShader.replace(
 			'#include <map_fragment>',

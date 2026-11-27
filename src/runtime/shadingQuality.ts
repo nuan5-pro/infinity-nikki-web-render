@@ -73,7 +73,7 @@ export function applyShadingQuality<T extends Material>(
 			'radiance += getIBLRadiance( geometryViewDir, geometryNormal, material.roughness );',
 			`if (material.metalness > 0.01) radiance += getIBLRadiance(geometryViewDir, geometryNormal, ${quality === 'economy' ? '0.8' : 'material.roughness'});`,
 		);
-		shader.fragmentShader = defines + shader.fragmentShader
+		shader.fragmentShader = '#define EDITOR_METAL_ONLY_IBL\n' + defines + shader.fragmentShader
 			.replace('#include <lights_physical_pars_fragment>', `#include <lights_physical_pars_fragment>\n${lighting}`)
 			.replace('#include <lights_fragment_maps>', maps);
 	};

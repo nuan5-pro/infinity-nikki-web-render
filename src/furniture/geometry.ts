@@ -49,9 +49,14 @@ import {
 	transformRockProjectionRawBasis,
 } from '../materials/layered/rockProjectionRawBasis.js';
 import { readFurnitureJewel } from '../materials/jewel/jewelShader.js';
+import { GAMEPLAY_GLASS_HEIGHT_ATTRIBUTE, readFurnitureGameplayGlass } from '../materials/glass/gameplayGlassShader.js';
+import { CLOTH_CRYSTAL_LOCAL, setClothCrystalLocal } from '../materials/glass/clothCrystalGeometry.js';
+import { readFurnitureGameplayEye } from '../materials/surface/gameplayEyeShader.js';
+import { readFurnitureMiscSurface } from '../materials/surface/miscSurfaceShader.js';
 import {
 	JEWEL_HEIGHT_ATTRIBUTE,
 	mergeJewelGeometryProofs,
+	restoreJewelFPP23OpalHeight,
 	restoreJewelGeometryProof,
 } from '../materials/jewel/jewelGeometry.js';
 import {
@@ -231,6 +236,9 @@ function normalizeGeometryAttributes(geometries: BufferGeometry[]): void {
 				['uv1', 'uv2', 'uv3'].includes(attr) ||
 				[
 					LAYER_COLOR_ATTRIBUTE,
+					GAMEPLAY_GLASS_HEIGHT_ATTRIBUTE,
+					CLOTH_CRYSTAL_LOCAL,
+					'animalNativeLocal',
 					STATIC_GLASS_PIVOT_ATTRIBUTE,
 					STATIC_GLASS_VERTEX_R_ATTRIBUTE,
 					'ueLongFeatherColor',
@@ -441,15 +449,17 @@ export async function processGeometryForItem(
 			const materialCountBefore = sourceMaterials.length;
 			mergeMaterialRegistry(materialRegistry, meshAsset.materialRegistry);
 
-			let bottleBounds: Box3 | null = null;
+			let sourceBounds: Box3 | null = null;
 			if (
-				meshAsset.meshEntries.some((entry) => readFurnitureGlass(entry.material.userData.glass)?.bottleLiquid)
+				meshAsset.meshEntries.some(({ material }) =>
+					readFurnitureGlass(material.userData.glass)?.bottleLiquid ||
+					readFurnitureGameplayGlass(material.userData.gameplayGlass)?.family === 'fresnel')
 			) {
-				bottleBounds = new Box3();
+				sourceBounds = new Box3();
 				// All sections of this source asset, never the merged furniture bounds.
 				for (const entry of meshAsset.meshEntries) {
 					if (!entry.geometry.boundingBox) entry.geometry.computeBoundingBox();
-					if (entry.geometry.boundingBox) bottleBounds.union(entry.geometry.boundingBox);
+					if (entry.geometry.boundingBox) sourceBounds.union(entry.geometry.boundingBox);
 				}
 			}
 
@@ -523,6 +533,19 @@ export async function processGeometryForItem(
 
 				const water = readFurnitureWater(sourceMaterial.userData.water);
 				const scene = readFurnitureScene(sourceMaterial.userData.scene);
+				const gameplayGlass = readFurnitureGameplayGlass(sourceMaterial.userData.gameplayGlass);
+				if (gameplayGlass?.family === 'cloth-crystal') setClothCrystalLocal(geom);
+				const gameplayEye = readFurnitureGameplayEye(sourceMaterial.userData.gameplayEye);
+				const miscSurface = readFurnitureMiscSurface(sourceMaterial.userData.miscSurface);
+				const effect = readFurnitureEffect(sourceMaterial.userData.effect);
+				if (gameplayGlass?.family === 'fresnel') {
+					const position = geom.getAttribute('position');
+					if (!sourceBounds || sourceBounds.max.y <= sourceBounds.min.y) throw new Error(`[ModelManager] ${meshPath}: Fresnel requires source height bounds`);
+					const height = new Float32Array(position.count);
+					const extent = sourceBounds.max.y - sourceBounds.min.y;
+					for (let i = 0; i < height.length; i++) height[i] = (position.getY(i) - sourceBounds.min.y) / extent;
+					geom.setAttribute(GAMEPLAY_GLASS_HEIGHT_ATTRIBUTE, new Float32BufferAttribute(height, 1));
+				}
 				const cabinet = readFurnitureCabinetStatic(sourceMaterial.userData.cabinetStatic);
 				if (sourceMaterial.userData.cabinetStatic && !cabinet) throw new Error(`[ModelManager] ${meshPath}: invalid CabinetStatic contract`);
 				// Original section streams, before transforms and union UV padding.
@@ -533,6 +556,10 @@ export async function processGeometryForItem(
 					(!geom.hasAttribute('tangent') ||
 						(scene.detailNormal.adjust[0] !== 0 && !geom.hasAttribute('uv1')))
 				) throw new Error(`[ModelManager] ${meshPath}: Scene detail normal requires its original tangent/UV inputs`);
+				if (scene?.relief &&
+					(geom.getAttribute('tangent')?.itemSize !== 4 ||
+					 geom.getAttribute('tangent')?.count !== geom.getAttribute('position').count))
+					throw new Error(`[ModelManager] ${meshPath}: Scene relief requires its original tangent frame`);
 
 				const foliage = readFurnitureFoliage(sourceMaterial.userData.foliage);
 				if (sourceMaterial.userData.foliage && !foliage) throw new Error(`[ModelManager] ${meshPath}: invalid foliage material contract`);
@@ -583,7 +610,8 @@ export async function processGeometryForItem(
 				if (sourceMaterial.userData.parallaxStar && !star) throw new Error(`[ModelManager] ${meshPath}: invalid ParallaxStar contract`);
 				if (sourceMaterial.userData.jewel && !jewel) throw new Error(`[ModelManager] ${meshPath}: invalid Jewel contract`);
 
-				if (jewel?.opal) restoreJewelGeometryProof(geom, sourceMaterial, jewel);
+				if (jewel?.family === 'opal-skin-parallax' || gameplayEye?.family === 'lash') restoreJewelFPP23OpalHeight(geom);
+				else if (jewel?.opal) restoreJewelGeometryProof(geom, sourceMaterial, jewel);
 				if (jewel?.maskedSource)
 					restoreJewelryMaskedGeometry(geom, sourceMaterial, jewel.maskedSource);
 
@@ -628,6 +656,15 @@ export async function processGeometryForItem(
 				if (absFx) restoreABSFXCurrentGeometry(geom);
 				const animal = readFurnitureAnimalSimpleTrans(sourceMaterial.userData.animalSimpleTrans);
 				if (sourceMaterial.userData.animalSimpleTrans && !animal) throw new Error(`[ModelManager] ${meshPath}: invalid AnimalSimpleTrans contract`);
+				if (animal?.variant === 'pattern-glints-coverage') {
+					// The glint cell hash consumes UE local XYZ centimeters, before component placement.
+					const position = geom.getAttribute('position');
+					const native = new Float32BufferAttribute(new Float32Array(position.count * 3), 3);
+					for (let i = 0; i < position.count; i++) {
+						native.setXYZ(i, position.getX(i) * 100, position.getZ(i) * 100, position.getY(i) * 100);
+					}
+					geom.setAttribute('animalNativeLocal', native);
+				}
 
 				const ua2 = readFurnitureNNClothUA2Preview(sourceMaterial.userData.nnclothUA2Preview);
 				if (sourceMaterial.userData.nnclothUA2Preview && !ua2) throw new Error(`[ModelManager] ${meshPath}: invalid NNCloth UA2 contract`);
@@ -658,9 +695,12 @@ export async function processGeometryForItem(
 				const crystalPreview = readFurnitureCrystalPreview(sourceMaterial.userData.crystalPreview);
 				if (sourceMaterial.userData.crystalPreview && !crystalPreview) throw new Error(`[ModelManager] ${meshPath}: invalid CrystalPreview contract`);
 
-				const nativeUV = glintDetail
+				const nativeUV = glintDetail || scene?.relief || effect?.dripping
 					? [0]
-					: (staticGlass?.requiredUV ??
+					: (gameplayGlass?.requiredUV ??
+						gameplayEye?.requiredUV ??
+						miscSurface?.requiredUv ??
+						staticGlass?.requiredUV ??
 						liquid?.requiredUv ??
 						crystalPreview?.requiredUv ??
 						inkPreview?.requiredUv ??
@@ -680,12 +720,12 @@ export async function processGeometryForItem(
 					for (const channel of nativeUV) {
 						const uv = geom.getAttribute(channel === 0 ? 'uv' : `uv${channel}`);
 						if (!uv || uv.itemSize !== 2 || uv.count !== count) throw new Error(
-							`[ModelManager] ${meshPath}: Jewel requires proven source UV${channel}`,
+							`[ModelManager] ${meshPath}: ${sourceMaterial.name} requires source UV${channel}`,
 						);
 					}
 
 					const normal = geom.getAttribute('normal');
-					if (!normal || normal.itemSize !== 3 || normal.count !== count) throw new Error(`[ModelManager] ${meshPath}: Jewel requires source normals`);
+					if (!normal || normal.itemSize !== 3 || normal.count !== count) throw new Error(`[ModelManager] ${meshPath}: ${sourceMaterial.name} requires source normals`);
 				}
 
 				if (sourceMaterial.userData.layered && !layered) throw new Error(`[ModelManager] ${meshPath}: invalid layered material contract`);
@@ -809,7 +849,7 @@ export async function processGeometryForItem(
 				}
 
 				if (readFurnitureGlass(sourceMaterial.userData.glass)?.bottleLiquid) {
-					if (!bottleBounds || !setBottleLiquidCoordinates(geom, bottleBounds)) throw new Error(
+					if (!sourceBounds || !setBottleLiquidCoordinates(geom, sourceBounds)) throw new Error(
 						`[ModelManager] ${meshPath}: captured bottle liquid requires valid source coordinates and bounds`,
 					);
 				}
@@ -820,14 +860,14 @@ export async function processGeometryForItem(
 					if (!mask || mask.itemSize !== 1 || mask.count !== geom.getAttribute('position').count) throw new Error(`[ModelManager] ${meshPath}: Surface requires original emission mask`);
 				}
 
-				const effect = readFurnitureEffect(sourceMaterial.userData.effect);
-				if (effect?.base) {
+				const base = effect?.base;
+				if (base || effect?.bubble?.native?.secondary) {
 					const uv1 = geom.getAttribute('uv1');
 					if (uv1) {
 						geom.setAttribute(EFFECT_UV1_ATTRIBUTE, uv1.clone());
 					} else if (
-						effect.base.uvBlend.some((value) => value !== 0) ||
-						(effect.base.noise?.uvBlend ?? 0) !== 0
+						effect?.bubble?.native?.secondary || base?.uvBlend.some((value) => value !== 0) ||
+						(base?.noise?.uvBlend ?? 0) !== 0
 					) throw new Error(`[ModelManager] ${meshPath}: effect requires original source UV1`);
 				}
 
@@ -883,6 +923,8 @@ export async function processGeometryForItem(
 		await prepareGeometryBuffers(allGeometries, transforms, processing);
 
 		const hadTangents = allGeometries.map((geom) => geom.hasAttribute('tangent'));
+		if (allGeometries.some(geom => geom.hasAttribute(CLOTH_CRYSTAL_LOCAL)) && hadTangents.some(present => !present))
+			throw new Error(`[ModelManager] ${itemId}: merging would discard the cloth-crystal tangent frame`);
 		if (
 			sourceMaterials.some((material) => material.userData.waterFx) &&
 			hadTangents.some((present) => !present)
@@ -921,9 +963,12 @@ export async function processGeometryForItem(
 			hadTangents.some((present) => !present)
 		) throw new Error(`[ModelManager] ${itemId}: merging would discard the proven Opal tangent stream`);
 		if (
-			sourceMaterials.some((material) => readFurnitureScene(material.userData.scene)?.detailNormal) &&
+			sourceMaterials.some((material) => {
+				const scene = readFurnitureScene(material.userData.scene);
+				return scene?.detailNormal || scene?.relief;
+			}) &&
 			hadTangents.some((present) => !present)
-		) throw new Error(`[ModelManager] ${itemId}: merging would discard the Scene detail-normal tangent stream`);
+		) throw new Error(`[ModelManager] ${itemId}: merging would discard the Scene tangent stream`);
 		if (
 			sourceMaterials.some((material) => {
 				const water = readFurnitureWater(material.userData.water);

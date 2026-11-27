@@ -15,6 +15,7 @@ import {
 	Vector4,
 	type Texture,
 } from 'three';
+import { nativeSpecular } from '../nativeSpecular.js';
 import { nativeWorldFrameGLSL } from '../nativeWorldFrame.js';
 import type {
 	FurnitureIntStaticMeshCurrent,
@@ -206,8 +207,7 @@ vSJSign=-sceneJewelNativeTangent.w*sign(determinant(mat3(sjWorld)));vSJUV=vec4(u
 			.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance=sjEmission;')
 			.replace(
 				'#include <lights_physical_fragment>',
-				`#include <lights_physical_fragment>
-material.specularColor=vec3(.08);material.specularColorBlended=mix(material.specularColor,diffuseColor.rgb,metalnessFactor);`,
+				nativeSpecular('1.0'),
 			);
 	};
 	material.customProgramCacheKey = () => `scene-jewel-current:${p.twoSided}`;

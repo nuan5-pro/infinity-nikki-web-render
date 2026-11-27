@@ -4,6 +4,7 @@ import {
 	NearestFilter, NoColorSpace, RepeatWrapping, SRGBColorSpace, Vector3, Vector4,
 	type BufferGeometry, type Matrix4, type Texture,
 } from 'three';
+import { nativeSpecular } from '../nativeSpecular.js';
 import { nativeWorldFrameGLSL } from '../nativeWorldFrame.js';
 import { getEditorMaterialPreviewContext } from '../jewel/characterJewelPreview.js';
 
@@ -241,7 +242,7 @@ vSGUV=vec4(uv,uv1);vSGUV23=vec4(uv2,uv3);vSGRed=staticGlassVertexR;`);
 			.replace('#include <metalnessmap_fragment>', 'float metalnessFactor=sgMetalness;')
 			.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance=max(sgEmission,vec3(0.0));')
 			.replace('#include <aomap_fragment>', 'reflectedLight.indirectDiffuse*=sgAO;')
-			.replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.specularColor=mix(vec3(.08*sgSpecular),diffuseColor.rgb,metalnessFactor);');
+			.replace('#include <lights_physical_fragment>', nativeSpecular('sgSpecular'));
 	};
 	material.customProgramCacheKey = () => `${p.family}:native-static-core-1`;
 	material.addEventListener('dispose', () => textures.forEach((texture) => texture.dispose()));

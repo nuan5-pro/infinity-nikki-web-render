@@ -13,7 +13,11 @@ import {
 	type Material,
 	type Texture,
 } from 'three';
+import { nativeSpecular } from './nativeSpecular.js';
 import { sceneSamplingShader, type SceneEdge, type SceneDetailNormal } from './sceneSampling.js';
+import { readSceneRelief, sceneReliefGLSL, sceneReliefMapChunk, sceneReliefNormalChunk, sceneReliefSamplers, sceneReliefUniforms, type SceneRelief } from './sceneRelief.js';
+import { readSceneOptics, sceneOpticsGLSL, sceneOpticsNormalChunk, sceneOpticsUniforms, type SceneOptics } from './sceneOptics.js';
+import type { TextureSlot } from './textureInputs.js';
 
 export interface FurnitureScene {
 	family: 'scene-single-layer';
@@ -33,6 +37,8 @@ export interface FurnitureScene {
 	edge?: SceneEdge;
 	detailNormal?: SceneDetailNormal;
 	selectiveOutputMask?: number;
+	relief?: SceneRelief;
+	optics?: SceneOptics;
 }
 
 export function readFurnitureScene(value: unknown): FurnitureScene | null {
@@ -109,6 +115,14 @@ export function readFurnitureScene(value: unknown): FurnitureScene | null {
 	}
 
 	if (scene.selectiveOutputMask !== undefined && scene.selectiveOutputMask !== 128) return null;
+	if (scene.relief !== undefined && (
+		!readSceneRelief(scene.relief) || scene.coverage || scene.edge || scene.detailNormal ||
+		scene.emissiveSource === 'O' || scene.emissiveSource === 'T'
+	)) return null;
+	if (scene.optics !== undefined && (
+		!readSceneOptics(scene.optics) || scene.coverage || scene.edge || scene.detailNormal ||
+		scene.relief || scene.emissiveSource !== ''
+	)) return null;
 
 	return value as FurnitureScene;
 }
@@ -124,10 +138,16 @@ export function createSceneMaterial(
 	source: Material,
 	emission?: Texture | null,
 	detailNormal?: Texture | null,
+	slots: Partial<Record<TextureSlot, Texture | null>> = {},
 ): MeshStandardMaterial {
 	const independentEmission = scene.emissiveSource === 'T';
 	if (independentEmission && !emission) throw new Error('Scene core requires its native EmissiveColor texture');
 	if (scene.detailNormal && !detailNormal) throw new Error('Scene detail normal requires its actual native Normal1 resource');
+	const relief = scene.relief;
+	const pattern = !!relief?.paletteWidth;
+	const reliefSamplers = relief ? sceneReliefSamplers(relief, slots) : [];
+	const optics = scene.optics;
+	if (optics && !slots.S) throw new Error('Scene optics requires its native panorama texture');
 
 	const textures = [diffuse, normal, orm, ...(independentEmission ? [emission!] : [])].map(
 		(texture, role) => {
@@ -213,6 +233,16 @@ export function createSceneMaterial(
 		shader.uniforms.sceneSpecular = { value: scene.specular };
 		shader.uniforms.sceneEmissive = { value: new Vector3(...scene.emissive) };
 		if (independentEmission) shader.uniforms.sceneEmissionMap = { value: textures[3] };
+		if (relief) {
+			for (const [name, value] of Object.entries(sceneReliefUniforms(relief, scene.normalIntensity, normalSigns))) {
+				shader.uniforms[name] = { value };
+			}
+			for (const [name, texture] of reliefSamplers) shader.uniforms[name] = { value: texture };
+		}
+		if (optics) {
+			for (const [name, value] of Object.entries(sceneOpticsUniforms(optics))) shader.uniforms[name] = { value };
+			shader.uniforms.sceneOpticsPanorama = { value: slots.S };
+		}
 		if (scene.edge) {
 			shader.uniforms.sceneEdgeColor = { value: new Vector4(...scene.edge.color) };
 			shader.uniforms.sceneEdgeRange = { value: scene.edge.range };
@@ -253,12 +283,18 @@ ${scene.edge ? 'uniform vec4 sceneEdgeColor;\nuniform float sceneEdgeRange;\nuni
 ${scene.detailNormal ? 'uniform sampler2D sceneDetailNormalMap;\nuniform vec4 sceneDetailNormalAdjust;\nuniform float sceneNormalIntensity;\nuniform vec2 sceneNormalSigns;\nvarying vec2 vSceneDetailUv;' : ''}
 ${scene.edge || scene.detailNormal ? sceneSamplingShader : ''}`,
 			)
+			.replace(
+				'#include <clipping_planes_pars_fragment>',
+				`#include <clipping_planes_pars_fragment>\n${relief ? sceneReliefGLSL(pattern) : optics ? sceneOpticsGLSL : ''}`,
+			)
 		// Native COLOR masks are not diffuse tint. Instance highlight is applied
 		// after the source base clamp, independently of the emission input.
 			.replace('#include <color_fragment>', '')
 			.replace(
 				'#include <map_fragment>',
-				`${ShaderChunk.map_fragment}
+				relief ? sceneReliefMapChunk(pattern) : optics ? `
+sceneDiffuse = texture2D(map, vMapUv);
+diffuseColor.a = 1.0;` : `${ShaderChunk.map_fragment}
 sceneDiffuse = sampledDiffuseColor;
 sceneOrm = texture2D(sceneOrmMap, vMapUv);
 ${scene.edge ? 'sceneRawBase = diffuseColor.rgb;' : ''}
@@ -268,19 +304,25 @@ diffuseColor.a = ${scene.coverage ? 'sceneDiffuse.a' : '1.0'};
 			)
 			.replace(
 				'#include <roughnessmap_fragment>',
-				'float roughnessFactor = clamp(mix(sceneRoughness.x, sceneRoughness.y, sceneOrm.g), 0.0, 1.0);',
+				optics ? 'float roughnessFactor = sceneRoughness.x;' :
+					`float roughnessFactor = clamp(${relief ? '1.0 - ' : ''}mix(sceneRoughness.x, sceneRoughness.y, sceneOrm.g), 0.0, 1.0);`,
 			)
 			.replace(
 				'#include <metalnessmap_fragment>',
-				'float metalnessFactor = clamp(mix(sceneMetalness.x, sceneMetalness.y, sceneOrm.b), 0.0, 1.0);',
+				optics ? 'float metalnessFactor = sceneMetalness.x;' :
+					'float metalnessFactor = clamp(mix(sceneMetalness.x, sceneMetalness.y, sceneOrm.b), 0.0, 1.0);',
 			)
 			.replace(
 				'#include <aomap_fragment>',
-				ShaderChunk.aomap_fragment.replace('texture2D( aoMap, vAoMapUv ).r', 'clamp(mix(sceneAo.x, sceneAo.y, sceneOrm.r), 0.0, 1.0)'),
+				optics ? '' : ShaderChunk.aomap_fragment.replace('texture2D( aoMap, vAoMapUv ).r', 'clamp(mix(sceneAo.x, sceneAo.y, sceneOrm.r), 0.0, 1.0)'),
+			)
+			.replace(
+				'#include <normal_fragment_begin>',
+				relief ? '' : '#include <normal_fragment_begin>',
 			)
 			.replace(
 				'#include <normal_fragment_maps>',
-				ShaderChunk.normal_fragment_maps
+				relief ? sceneReliefNormalChunk(pattern) : optics ? sceneOpticsNormalChunk : ShaderChunk.normal_fragment_maps
 					.replace(
 						'vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;',
 						scene.detailNormal
@@ -301,14 +343,20 @@ diffuseColor.rgb = clamp(sceneRawBase + sceneEdgeRGB, 0.0, 1.0);
 			)
 			.replace(
 				'#include <lights_physical_fragment>',
-				ShaderChunk.lights_physical_fragment.replace(
-					'material.specularColor = vec3( 0.04 );',
-					'material.specularColor = vec3(0.08 * clamp(sceneSpecular, 0.0, 1.0));',
-				),
+				nativeSpecular('sceneSpecular'),
 			)
 			.replace(
 				'#include <emissivemap_fragment>',
-				scene.emissiveSource
+				optics ? `totalEmissiveRadiance = sceneOpticsEmissive;
+#if defined(USE_INSTANCING_COLOR) || defined(USE_BATCHING_COLOR)
+totalEmissiveRadiance *= vColor;
+#endif`
+					: relief
+					? `totalEmissiveRadiance = max(sceneDiffuse.rgb * sceneDiffuse.a * sceneEmissive + sceneSparkle, vec3(0.0));
+#if defined(USE_INSTANCING_COLOR) || defined(USE_BATCHING_COLOR)
+totalEmissiveRadiance *= vColor;
+#endif`
+					: scene.emissiveSource
 					? `vec4 sourceEmission = ${scene.emissiveSource === 'T' ? 'texture2D(sceneEmissionMap, vMapUv)' : scene.emissiveSource === 'D' ? 'sceneDiffuse' : 'sceneOrm'};
 totalEmissiveRadiance = ${scene.edge ? 'sourceEmission.rgb * sourceEmission.a * sceneEmissive' : 'max(sourceEmission.rgb * sourceEmission.a * sceneEmissive, vec3(0.0))'};
 ${scene.edge ? 'totalEmissiveRadiance = max(totalEmissiveRadiance + sceneEdgeRGB * sceneEdgeColor.a, vec3(0.0));' : ''}
@@ -323,7 +371,9 @@ totalEmissiveRadiance *= vColor;
 						: 'totalEmissiveRadiance = vec3(0.0);',
 			);
 	};
-	material.customProgramCacheKey = () =>
-		`furniture_scene_v2_${!!scene.coverage}_${scene.emissiveSource}_${!!scene.edge}_${!!scene.detailNormal}_${!!scene.detailNormal?.adjust[0]}`;
+	material.customProgramCacheKey = () => {
+		const base = `furniture_scene_v2_${!!scene.coverage}_${scene.emissiveSource}_${!!scene.edge}_${!!scene.detailNormal}_${!!scene.detailNormal?.adjust[0]}`;
+		return relief ? `${base}_relief_${pattern}` : optics ? `${base}_optics` : base;
+	};
 	return material;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ShaderLib, Texture } from 'three';
+import { MeshLambertMaterial, ShaderLib, Texture } from 'three';
 import {
 	createLEDSignPreviewMaterial,
 	readFurnitureLEDSignPreview,
@@ -69,5 +69,19 @@ describe('LED Sign scroll colour core', () => {
 		const value = fixture();
 		value.colors.Color = [1, 1, 1, 0];
 		expect(readFurnitureLEDSignPreview(value)).toBeNull();
+	});
+
+	it('uses a single lit pass when the source has both diffuse colour and scroll emission', () => {
+		const config = fixture();
+		config.litBase = true;
+		config.colors.Color = [0.96, 1, 0.18, 1];
+		const material = createLEDSignPreviewMaterial(config, { D: new Texture(), O: new Texture() });
+		const shader = { uniforms: {}, vertexShader: ShaderLib.lambert.vertexShader, fragmentShader: ShaderLib.lambert.fragmentShader };
+		material.onBeforeCompile(shader as never, {} as never);
+		expect(material).toBeInstanceOf(MeshLambertMaterial);
+		expect(material.forceSinglePass).toBe(true);
+		expect(shader.fragmentShader).toContain('diffuseColor.rgb=clamp(ledColor.rgb');
+		expect(shader.fragmentShader).toContain('totalEmissiveRadiance += ledEmission');
+		material.dispose();
 	});
 });

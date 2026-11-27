@@ -144,4 +144,23 @@ describe('captured ordinary DESLamp consumer', () => {
 		material.dispose();
 		other.dispose();
 	});
+
+	it('reuses pre- and post-palette colour for the Home HBC emission endpoint', () => {
+		const { lamp: _lamp, emissiveCore: _core, emissiveOuter: _outer, emissiveParams: _params, ...source } = surfaceFixture();
+		const surface: FurnitureSurface = { ...source, family: 'home-hbc', homeHbcBaseEmission: [0.8, 1] };
+		expect(readFurnitureSurface(surface)).toBe(surface);
+		expect(readFurnitureSurface({ ...surface, vertexEmissive: 'source-blue' })).toBeNull();
+		const material = new MeshStandardMaterial();
+		applySurfaceShader(material, surface, null, null);
+		const shader = {
+			uniforms: {},
+			vertexShader: '#include <common>\n#include <begin_vertex>',
+			fragmentShader: '#include <common>\n#include <map_fragment>\n#include <emissivemap_fragment>',
+		} as Parameters<MeshStandardMaterial['onBeforeCompile']>[0];
+		material.onBeforeCompile(shader, {} as WebGLRenderer);
+		expect(shader.fragmentShader).toContain('furniturePreTintBase * homeHbcBaseEmission.x');
+		expect(shader.fragmentShader).toContain('mix(vec3(1.0), furnitureSurfaceBase, homeHbcBaseEmission.y)');
+		expect(shader.fragmentShader).not.toContain('vSurfaceEmissionMask');
+		material.dispose();
+	});
 });

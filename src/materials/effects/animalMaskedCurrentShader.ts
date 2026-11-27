@@ -14,6 +14,7 @@ import {
 	Vector4,
 	type Texture,
 } from 'three';
+import { nativeSpecular } from '../nativeSpecular.js';
 import { characterJewelNativeMath } from '../jewel/characterJewelSource.js';
 import { nativeWorldFrameGLSL } from '../nativeWorldFrame.js';
 
@@ -298,9 +299,7 @@ vAMSign=-animalMaskedNativeTangent.w*sign(determinant(mat3(amWorld)));vAMUV01=ve
 			.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance=amEmission;')
 			.replace(
 				'#include <lights_physical_fragment>',
-				`#include <lights_physical_fragment>
-material.specularColor=vec3(.08*amSpec);
-material.specularColorBlended=mix(material.specularColor,diffuseColor.rgb,metalnessFactor);`,
+				nativeSpecular('amSpec'),
 			);
 	};
 	material.customProgramCacheKey = () => `animal-masked-current:static-glow-source-v1:${rainbow}:${coating}`;

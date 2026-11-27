@@ -1,4 +1,5 @@
 import { ShaderChunk, Vector3, Vector4, type MeshStandardMaterial, type Texture } from 'three';
+import { nativeSpecular } from '../nativeSpecular.js';
 import type { FurnitureSurface } from './surfaceShader.js';
 import { nativeWorldFrameGLSL } from '../nativeWorldFrame.js';
 
@@ -118,10 +119,7 @@ normal = normalize(mat3(viewMatrix)*furnitureNativeWorld(triWorldN));`,
 			)
 			.replace(
 				'#include <lights_physical_fragment>',
-				ShaderChunk.lights_physical_fragment.replace(
-					'material.specularColor = vec3( 0.04 );',
-					'material.specularColor = vec3(0.08*clamp(triSpecular,0.0,1.0));',
-				),
+				nativeSpecular('triSpecular'),
 			);
 	};
 	material.customProgramCacheKey = () => 'source_triplanar_hbc_native_cm_v2';

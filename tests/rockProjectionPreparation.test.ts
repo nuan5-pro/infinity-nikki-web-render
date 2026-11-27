@@ -70,6 +70,12 @@ it.each(['bitmap', 'pixels'] as const)('prepares rock top arrays before %s sourc
 	geometry.setAttribute('_projection_raw_t', tangent);
 	geometry.userData.ueProjectionRawBasisProof = {
 		contract: 'rock-projection-vm-raw-basis-1', bakeParity: 1, vertices: 1,
+		coordinateTransform: 'CUE Gltf.SwapYZ(position*0.01f)',
+		sourceNativeIndex: '_UE_VERTEX_INDEX',
+		decode: 'archive-snorm8-vs-cross-cross-no-normalize',
+		resourceHash: 'F995C1A9D8EF92BF8D321F8D4CB583345F07EF76',
+		vsHash: 'e9875171a52e64fc0f751ea40bd4596ef2edf947',
+		rawSHA256: 'a'.repeat(64),
 		normalSHA256: rockProjectionCarrierSHA256(normal), tangentSHA256: rockProjectionCarrierSHA256(tangent),
 	};
 	const mesh = new Mesh(geometry, material);

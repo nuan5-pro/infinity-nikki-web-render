@@ -1,6 +1,7 @@
 import { Vector2, Vector3, Vector4 } from 'three';
 import type { LayeredRole } from './layeredShader.js';
 import type { RockProjectionCollectionPayload } from './rockProjectionCollectionTexture.js';
+import { validRockProjectionEditorProgram, type RockProjectionProgram } from './rockProjectionRawBasis.js';
 
 type RGB = [number, number, number];
 
@@ -11,6 +12,7 @@ export interface RockProjectionEditorConfig {
 	material: Vec4[];
 	secondaryUV: 'compiled-zero';
 	basis: 'native-vm-snorm8-raw-interpolated';
+	program?: RockProjectionProgram;
 	viewer: {
 		worldOriginUECm: RGB;
 		viewTile: [number, number];
@@ -44,6 +46,7 @@ export function validRockProjectionEditor(value: unknown): value is RockProjecti
 		config.version !== 1 ||
 		config.secondaryUV !== 'compiled-zero' ||
 		config.basis !== 'native-vm-snorm8-raw-interpolated' ||
+		(config.program !== undefined && !validRockProjectionEditorProgram(config.program)) ||
 		!Array.isArray(config.material) ||
 		config.material.length !== 33
 	) return false;
@@ -118,7 +121,7 @@ varying float vProjectionRawHandedness;
 // sample returns the existing bound role in its actual source transfer domain.
 // The collection SRV is independent: it is not a leaf texture role or a colour
 // multiplier. Raw N/T and handedness require the separately fenced transport.
-export function rockProjectionEditorCore(sample: (role: LayeredRole, uv: string, bias?: string) => string): string {
+export function rockProjectionEditorCore(sample: (role: LayeredRole, uv: string, bias?: string) => string, maskDetailOnTop = true): string {
 	return `
 vec3 projectionN = vProjectionRawNormal;
 vec3 projectionT = vProjectionRawTangent;
@@ -153,7 +156,7 @@ vec3 projectionInnerN = mix(vec3(projectionBaseN.xy + projectionNormal01.xy, pro
   vec3(projectionBaseN.xy + projectionNormal03.xy, projectionBaseN.z * projectionNormal03.z), projectionInnerWeight);
 vec2 projectionDetailRG = ${sample('T', 'vLayerUv0 * rockProjectionMaterial[10].y', 'rockProjectionMipBias')}.rg * 2.0 - 1.0;
 vec3 projectionDetailN = vec3(projectionDetailRG, sqrt(max(1.0 - dot(projectionDetailRG, projectionDetailRG), 0.0)));
-projectionDetailN = ((projectionDetailN - vec3(0.0, 0.0, 1.0)) * (1.0 - abs(projectionN.z)) + vec3(0.0, 0.0, 1.0)) * rockProjectionMaterial[11].xyz;
+ projectionDetailN = ${maskDetailOnTop ? 'mix(vec3(0.0, 0.0, 1.0), projectionDetailN, 1.0 - abs(projectionN.z))' : 'projectionDetailN'} * rockProjectionMaterial[11].xyz;
 vec3 projectionRNMT = projectionInnerN + vec3(0.0, 0.0, 1.0);
 vec3 projectionRNMU = projectionDetailN * vec3(-1.0, -1.0, 1.0);
 vec3 projectionDetailBlend = projectionRNMT * dot(projectionRNMT, projectionRNMU) - projectionRNMU * projectionRNMT.z;

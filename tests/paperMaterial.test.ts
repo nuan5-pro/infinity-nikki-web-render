@@ -1,12 +1,89 @@
 import { describe, expect, it } from 'vitest';
-import { MeshBasicMaterial } from 'three';
+import { MeshBasicMaterial, MeshStandardMaterial, ShaderLib, Texture } from 'three';
 import { arraySampler, bindPaperMaterial } from '../src/furniture/paperMaterial.js';
 import { CustomDataBuffer } from '../src/furniture/customData.js';
 import { materialBindingRevision, registerMaterialDependencies } from '../src/runtime/materialPreparation.js';
 import { resolveCustomData } from '../src/furniture/colorings.js';
 import type { FurnitureModelConfig } from '../src/furniture/types.js';
+import { applySurfaceShader, readFurnitureSurface, type FurnitureSurface } from '../src/materials/surface/surfaceShader.js';
 
 describe('native array shader consumers', () => {
+	it('indexes a regular Scene palette by the low byte of the component custom data', () => {
+		const material = new MeshStandardMaterial();
+		const palette = new Texture();
+		material.userData.scene = { relief: { paletteWidth: 2 } };
+		material.onBeforeCompile = shader => {
+			shader.uniforms.scenePaletteMap = { value: palette };
+			shader.fragmentShader = `uniform sampler2D scenePaletteMap;
+				uniform float scenePaletteRaw;
+				void main() { gl_FragColor = texture2D(scenePaletteMap, vec2(scenePaletteRaw)); }`;
+		};
+
+		const buffer = new CustomDataBuffer([0x102], 1, 64);
+		bindPaperMaterial(material, buffer);
+		const shader = { uniforms: {}, vertexShader: ShaderLib.standard.vertexShader, fragmentShader: '' };
+		material.onBeforeCompile(shader as Parameters<typeof material.onBeforeCompile>[0], undefined as never);
+		expect(shader.vertexShader).toContain('nuanPaperCustomData = nuanReadPaperCustomData()');
+		expect(shader.fragmentShader).toContain('texture2D(scenePaletteMap, vec2(float(nuanPaperCustomData & 255u)))');
+		expect(shader.fragmentShader).not.toContain('scenePaletteRaw');
+		expect(shader.fragmentShader).not.toContain('sampler2DArray');
+		buffer.dispose();
+		material.dispose();
+		palette.dispose();
+	});
+
+	it('selects the authored diffuse atlas cell without moving the normal or packed UVs', () => {
+		const texture = new Texture();
+		const material = new MeshStandardMaterial({ map: texture });
+		const surface: FurnitureSurface = {
+			family: 'interact-atlas', diffuseAtlas: [2, 2],
+			color: [1, 1, 1], roughness: [0, 1], metalness: [0, 1], ao: [1, 1],
+			uvScale: 1, uvOffset: [0, 0], normalUvScale: 1, tintUvBlend: 0, tintMaskBias: 0,
+			textureSRGB: [true, false, false, false],
+		};
+		expect(readFurnitureSurface(surface)).toBe(surface);
+		material.userData.surface = surface;
+		applySurfaceShader(material, surface, texture, null);
+		const buffer = new CustomDataBuffer([3], 1, 64);
+		bindPaperMaterial(material, buffer);
+		const shader = { uniforms: {}, vertexShader: ShaderLib.standard.vertexShader, fragmentShader: ShaderLib.standard.fragmentShader };
+		material.onBeforeCompile(shader as Parameters<typeof material.onBeforeCompile>[0], undefined as never);
+		expect(shader.fragmentShader).toContain('floor(float(nuanPaperCustomData & 255u) / homeDiffuseAtlas.x)');
+		expect(shader.fragmentShader).toContain('texture2D( map, surfaceAtlasUV )');
+		expect(shader.fragmentShader).toContain('texture2D(homeOrmMap, vSurfaceUv)');
+		expect(shader.fragmentShader).not.toContain('sampler2DArray map');
+		buffer.dispose();
+		material.dispose();
+		texture.dispose();
+	});
+
+	it('adds two glint fields and edge emission to the existing opaque pass', () => {
+		const texture = new Texture();
+		const material = new MeshStandardMaterial({ map: texture, normalMap: texture });
+		const surface: FurnitureSurface = {
+			family: 'interact-glint', color: [0.1875, 0.1875, 0.1875],
+			roughness: [1, 1], metalness: [0, 1], ao: [1, 1],
+			uvScale: 1, uvOffset: [0, 0], normalUvScale: 1, tintUvBlend: 0, tintMaskBias: 0,
+			textureSRGB: [true, false, false, false],
+			interactGlint: {
+				colors: [[200, 163, 145], [94, 143, 200]], sizes: [2, 2], projection: [0.02, 80],
+				response: [2, 3, 1], controls: [1, 1], edge: [1.47, 1.73, 2], emission: [0.79, 0.79, 0.79], fresnel: 1.5,
+			},
+		};
+		expect(readFurnitureSurface(surface)).toBe(surface);
+		applySurfaceShader(material, surface, texture, null, texture);
+		const shader = { uniforms: {}, vertexShader: ShaderLib.standard.vertexShader, fragmentShader: ShaderLib.standard.fragmentShader };
+		material.onBeforeCompile(shader as Parameters<typeof material.onBeforeCompile>[0], undefined as never);
+		expect(shader.vertexShader).toContain('instanceMatrix * interactWorld');
+		expect(shader.fragmentShader.match(/texture2D\(interactGlintMap,/g)).toHaveLength(2);
+		expect(shader.fragmentShader).toContain('interactEmission * furnitureOrm.a');
+		expect(shader.fragmentShader).toContain('interactNormalSlope = clamp(dot(normalRG, normalRG)');
+		expect(material.transparent).toBe(false);
+		expect(material.depthWrite).toBe(true);
+		material.dispose();
+		texture.dispose();
+	});
+
 	it('changes binding revisions only when the owned texture changes, including shadow dependencies', () => {
 		const material = new MeshBasicMaterial();
 		const shadow = new MeshBasicMaterial();
