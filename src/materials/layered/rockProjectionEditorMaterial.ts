@@ -149,7 +149,7 @@ export function createRockProjectionEditorMaterial(
 	>();
 	const checkedFrames = new WeakMap<Object3D, { world: Matrix4; instances: number; version: number }>();
 	const frame = new Matrix4();
-	material.onBeforeRender = (renderer, _scene, _camera, geometry, object) => {
+	material.onBeforeRender = (renderer, _scene, _camera, geometry, object, group) => {
 		if ('isBatchedMesh' in object && object.isBatchedMesh) throw new Error('[RockProjectionEditor] batching frame has no reviewed actual-draw proof');
 		const instanced = object as InstancedMesh;
 		const instances = instanced.isInstancedMesh ? instanced.count : 0;
@@ -165,7 +165,9 @@ export function createRockProjectionEditorMaterial(
 			checkedFrames.set(object, { world: object.matrixWorld.clone(), instances, version });
 		}
 
-		const proof = geometry.userData.ueProjectionRawBasisProof;
+		const slot = group && 'materialIndex' in group && typeof group.materialIndex === 'number' ? group.materialIndex : -1;
+		const section = geometry.userData.rockProjectionSections?.[slot];
+		const proof = section?.proof ?? geometry.userData.ueProjectionRawBasisProof;
 		const count = geometry.getAttribute('position')?.count;
 		if (
 			!proof ||
@@ -201,7 +203,7 @@ export function createRockProjectionEditorMaterial(
 			previous.normalVersion !== normalVersion ||
 			previous.tangentVersion !== tangentVersion
 		) {
-			assertRockProjectionRawCarriers(geometry, editor.program ?? null);
+			assertRockProjectionRawCarriers(geometry, editor.program ?? null, section);
 			checked.set(geometry, { proof, normalVersion, tangentVersion });
 		}
 

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { BufferGeometry, Float32BufferAttribute, Matrix4 } from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
 	assertRockProjectionRawCarriers,
+	mergeRockProjectionSections,
 	ROCK_PROJECTION_RAW_NORMAL,
 	ROCK_PROJECTION_RAW_TANGENT,
 	rockProjectionCarrierSHA256,
@@ -32,6 +34,24 @@ function fixture() {
 describe('original projection raw basis bake', () => {
 	it('leaves unrelated geometry unchanged', () => {
 		expect(() => transformRockProjectionRawBasis(new BufferGeometry(), new Matrix4())).not.toThrow();
+	});
+	it('transforms only the proven rock vertices in a mixed furniture draw', () => {
+		const other = fixture(), rock = fixture();
+		delete other.userData.ueProjectionRawBasisProof;
+		other.getAttribute(ROCK_PROJECTION_RAW_NORMAL).setXYZ(0, 0, 0, 0);
+		other.getAttribute(ROCK_PROJECTION_RAW_TANGENT).setXYZW(0, 0, 0, 0, 0);
+		const sources = [other, rock, rock];
+		const merged = mergeGeometries(sources, true)!;
+		mergeRockProjectionSections(merged, sources);
+		transformRockProjectionRawBasis(merged, new Matrix4().makeScale(-1, 1, 1));
+		const sections = merged.userData.rockProjectionSections;
+		const tangent = merged.getAttribute(ROCK_PROJECTION_RAW_TANGENT);
+		expect([0, 1, 2].map(i => tangent.getW(i))).toEqual([0, 1, 1]);
+		expect(sections[0]).toBeNull();
+		tangent.setX(1, 0);
+		expect(() => assertRockProjectionRawCarriers(merged, null, sections[1])).toThrow(/bytes/);
+		expect(() => assertRockProjectionRawCarriers(merged, null, sections[2])).not.toThrow();
+		expect(rock.getAttribute(ROCK_PROJECTION_RAW_TANGENT).getW(0)).toBe(-1);
 	});
 	it('removes nonuniform axis scale without normalizing original N/T', () => {
 		const geometry = fixture();

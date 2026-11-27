@@ -46,6 +46,7 @@ import { readFurnitureMirror, validateMirrorGeometry } from '../materials/glass/
 import { readFurnitureLayered } from '../materials/layered/layeredShader.js';
 import {
 	ROCK_PROJECTION_RAW_ATTRIBUTES,
+	mergeRockProjectionSections,
 	transformRockProjectionRawBasis,
 } from '../materials/layered/rockProjectionRawBasis.js';
 import { readFurnitureJewel } from '../materials/jewel/jewelShader.js';
@@ -1001,6 +1002,7 @@ export async function processGeometryForItem(
 			geometry = merged;
 			ownedGeometries.add(geometry);
 			mergeJewelGeometryProofs(geometry, allGeometries);
+			mergeRockProjectionSections(geometry, allGeometries);
 			mergeJewelryMaskedGeometry(geometry, allGeometries);
 			mergeTranslucentCrystalGeometryProofs(geometry, allGeometries);
 			mergeParallaxCardGeometryProofs(geometry, allGeometries);

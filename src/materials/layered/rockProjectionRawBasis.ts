@@ -49,12 +49,16 @@ export function validRockProjectionEditorProgram(value: RockProjectionProgram): 
 	return !!value && currentPrograms.some((program) => sameRockProjectionProgram(value, program));
 }
 
-export function rockProjectionCarrierSHA256(attribute: BufferAttribute | InterleavedBufferAttribute): string {
-	const bytes = new Uint8Array(attribute.count * attribute.itemSize * 4);
+export function rockProjectionCarrierSHA256(
+	attribute: BufferAttribute | InterleavedBufferAttribute,
+	first = 0,
+	count = attribute.count - first,
+): string {
+	const bytes = new Uint8Array(count * attribute.itemSize * 4);
 	const view = new DataView(bytes.buffer);
-	for (let vertex = 0; vertex < attribute.count; vertex++) {
+	for (let vertex = 0; vertex < count; vertex++) {
 		for (let lane = 0; lane < attribute.itemSize; lane++) {
-			const value = attribute.getComponent(vertex, lane);
+			const value = attribute.getComponent(first + vertex, lane);
 			if (!Number.isFinite(value)) throw new Error('[RockProjectionEditor] nonfinite raw carrier lane');
 
 			view.setFloat32((vertex * attribute.itemSize + lane) * 4, value, true);
@@ -64,9 +68,32 @@ export function rockProjectionCarrierSHA256(attribute: BufferAttribute | Interle
 	return rockProjectionBytesSHA256(bytes);
 }
 
-export function assertRockProjectionRawCarriers(geometry: BufferGeometry, materialProgram?: RockProjectionProgram | null): void {
-	const proof = geometry.userData.ueProjectionRawBasisProof;
-	const count = geometry.getAttribute('position')?.count;
+interface RockSection {
+	first: number;
+	count: number;
+	proof: BufferGeometry['userData'];
+}
+
+// mergeGeometries concatenates vertices in source order and makes one draw
+// group per section. Padded attributes in non-rock groups have no native basis.
+export function mergeRockProjectionSections(geometry: BufferGeometry, sources: BufferGeometry[]): void {
+	if (!sources.some(source => source.userData.ueProjectionRawBasisProof)) return;
+
+	let first = 0;
+	geometry.userData.rockProjectionSections = sources.map(source => {
+		const count = source.getAttribute('position').count;
+		const proof = source.userData.ueProjectionRawBasisProof;
+		const section = proof ? { first, count, proof } : null;
+		first += count;
+		return section;
+	});
+}
+
+export function assertRockProjectionRawCarriers(geometry: BufferGeometry, materialProgram?: RockProjectionProgram | null, section?: RockSection): void {
+	const proof = section?.proof ?? geometry.userData.ueProjectionRawBasisProof;
+	const total = geometry.getAttribute('position')?.count;
+	const count = section?.count ?? total;
+	const first = section?.first ?? 0;
 	const originalCount = proof?.sourceVertexCount ?? proof?.vertices;
 	const legacy = proof?.resourceHash === legacyProgram.resourceHash &&
 		proof.vsHash === legacyProgram.vsHash && (proof.psHash === undefined || proof.psHash === legacyProgram.psHash);
@@ -86,8 +113,8 @@ export function assertRockProjectionRawCarriers(geometry: BufferGeometry, materi
 		throw new Error('[RockProjectionEditor] material and geometry programs differ');
 	}
 
-	const decoded = proof?.transport;
-	const preview = proof?.previewTransport;
+	const decoded = proof.transport;
+	const preview = proof.previewTransport;
 	if (
 		decoded &&
 		(decoded.contract !== 'rock-projection-lossless-oriented-native-id-tuples-1' ||
@@ -111,7 +138,7 @@ export function assertRockProjectionRawCarriers(geometry: BufferGeometry, materi
 	) throw new Error('[RockProjectionEditor] derived preview frame invalid');
 
 	const active = preview ?? decoded ?? proof;
-	if (!proof || !count || active.vertices !== count) throw new Error('[RockProjectionEditor] original/decoded raw carrier count differs');
+	if (!count || active.vertices !== count) throw new Error('[RockProjectionEditor] original/decoded raw carrier count differs');
 
 	for (const [name, size, hash] of [
 		[ROCK_PROJECTION_RAW_NORMAL, 3, active.normalSHA256],
@@ -120,12 +147,12 @@ export function assertRockProjectionRawCarriers(geometry: BufferGeometry, materi
 		const attribute = geometry.getAttribute(name);
 		if (
 			!attribute ||
-			attribute.count !== count ||
+			attribute.count !== total ||
 			attribute.itemSize !== size ||
 			attribute.normalized ||
 			!(attribute.array instanceof Float32Array) ||
 			!/^[a-f0-9]{64}$/.test(hash ?? '') ||
-			rockProjectionCarrierSHA256(attribute) !== hash
+			rockProjectionCarrierSHA256(attribute, first, count) !== hash
 		) throw new Error(`[RockProjectionEditor] exact raw carrier ${name} bytes/shape changed`);
 	}
 }
@@ -158,25 +185,14 @@ export function transformRockProjectionRawBasis(geometry: BufferGeometry, matrix
 	const normal = geometry.getAttribute(ROCK_PROJECTION_RAW_NORMAL);
 	const tangent = geometry.getAttribute(ROCK_PROJECTION_RAW_TANGENT);
 	if (!normal && !tangent) return;
+	if (!normal || !tangent) throw new Error('[RockProjectionEditor] incomplete original raw basis carriers');
 
-	assertRockProjectionRawCarriers(geometry);
+	const ranges: (RockSection | null)[] = geometry.userData.rockProjectionSections ?? [
+		{ first: 0, count: geometry.getAttribute('position').count, proof: geometry.userData.ueProjectionRawBasisProof },
+	];
+	const sections = ranges.filter((range): range is RockSection => range !== null);
+	for (const section of sections) assertRockProjectionRawCarriers(geometry, undefined, section);
 
-	const count = geometry.getAttribute('position')?.count;
-	if (
-		!count ||
-		!normal ||
-		!tangent ||
-		normal.count !== count ||
-		tangent.count !== count ||
-		normal.itemSize !== 3 ||
-		tangent.itemSize !== 4 ||
-		normal.normalized ||
-		tangent.normalized ||
-		!(normal.array instanceof Float32Array) ||
-		!(tangent.array instanceof Float32Array)
-	) throw new Error('[RockProjectionEditor] incomplete original raw basis carriers');
-
-	const proof = geometry.userData.ueProjectionRawBasisProof;
 	const e = matrix.elements;
 	if (
 		e.some((value) => !Number.isFinite(value)) ||
@@ -205,36 +221,41 @@ export function transformRockProjectionRawBasis(geometry: BufferGeometry, matrix
 	const t = new Vector3();
 
 	// Validate every lane before mutating any carrier or its proof.
-	for (let vertex = 0; vertex < count; vertex++) {
-		n.fromBufferAttribute(normal, vertex);
-		t.fromBufferAttribute(tangent, vertex);
-		if (
-			![n.x, n.y, n.z, t.x, t.y, t.z].every(Number.isFinite) ||
-			n.lengthSq() === 0 ||
-			t.lengthSq() === 0 ||
-			Math.abs(tangent.getW(vertex)) !== 1
-		) throw new Error('[RockProjectionEditor] singular/nonfinite basis or unknown original handedness');
+	for (const { first, count } of sections) {
+		for (let vertex = first; vertex < first + count; vertex++) {
+			n.fromBufferAttribute(normal, vertex);
+			t.fromBufferAttribute(tangent, vertex);
+			if (
+				![n.x, n.y, n.z, t.x, t.y, t.z].every(Number.isFinite) ||
+				n.lengthSq() === 0 ||
+				t.lengthSq() === 0 ||
+				Math.abs(tangent.getW(vertex)) !== 1
+			) throw new Error('[RockProjectionEditor] singular/nonfinite basis or unknown original handedness');
+		}
 	}
 
-	for (let vertex = 0; vertex < count; vertex++) {
-		n.fromBufferAttribute(normal, vertex).applyMatrix3(rotation);
-		t.fromBufferAttribute(tangent, vertex).applyMatrix3(rotation);
-		normal.setXYZ(vertex, n.x, n.y, n.z);
-		tangent.setXYZW(vertex, t.x, t.y, t.z, tangent.getW(vertex) * sign);
+	for (const section of sections) {
+		const { first, count, proof } = section;
+		for (let vertex = first; vertex < first + count; vertex++) {
+			n.fromBufferAttribute(normal, vertex).applyMatrix3(rotation);
+			t.fromBufferAttribute(tangent, vertex).applyMatrix3(rotation);
+			normal.setXYZ(vertex, n.x, n.y, n.z);
+			tangent.setXYZW(vertex, t.x, t.y, t.z, tangent.getW(vertex) * sign);
+		}
+
+		section.proof = {
+			...proof,
+			previewTransport: {
+				contract: 'rock-projection-preview-bake-frame-1',
+				vertices: count,
+				bakeParity: (proof.previewTransport?.bakeParity ?? proof.bakeParity) * sign,
+				normalSHA256: rockProjectionCarrierSHA256(normal, first, count),
+				tangentSHA256: rockProjectionCarrierSHA256(tangent, first, count),
+			},
+		};
+		if (!geometry.userData.rockProjectionSections) geometry.userData.ueProjectionRawBasisProof = section.proof;
 	}
 
 	normal.needsUpdate = true;
 	tangent.needsUpdate = true;
-
-	const parityBefore = proof.previewTransport?.bakeParity ?? proof.bakeParity;
-	geometry.userData.ueProjectionRawBasisProof = {
-		...proof,
-		previewTransport: {
-			contract: 'rock-projection-preview-bake-frame-1',
-			vertices: count,
-			bakeParity: parityBefore * sign,
-			normalSHA256: rockProjectionCarrierSHA256(normal),
-			tangentSHA256: rockProjectionCarrierSHA256(tangent),
-		},
-	};
 }
