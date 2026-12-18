@@ -1,4 +1,4 @@
-import { ShaderChunk, Texture, type Material, type IUniform } from 'three';
+import { ShaderChunk, Texture, Vector2, type Material, type IUniform } from 'three';
 import { CustomDataBuffer, paperCustomDataVertex, paperCustomDataFragment } from './customData.js';
 import { readFurnitureSurface } from '../materials/surface/surfaceShader.js';
 import { readFurnitureSurfaceExtra } from '../materials/surface/surfaceExtraShader.js';
@@ -6,7 +6,7 @@ import { invalidateMaterialBindings, materialDependencies } from '../runtime/mat
 
 type Shader = Parameters<Material['onBeforeCompile']>[0];
 
-const owners = new WeakMap<Material, { texture: IUniform; stride: IUniform }>();
+const owners = new WeakMap<Material, { texture: IUniform; stride: IUniform; tintDyeParams: IUniform }>();
 
 function expand(source: string): string {
 	return source.replace(/#include <([\w]+)>/g, (_, name: keyof typeof ShaderChunk) => {
@@ -76,11 +76,18 @@ export function installPaperMaterial(material: Material): void {
 	const surface = readFurnitureSurfaceExtra(material.userData.surfaceExtra)?.core ??
 		readFurnitureSurface(material.userData.surface);
 	const scenePalette = !!material.userData.scene?.relief?.paletteWidth;
-	if (!Object.values(inputs ?? {}).some((input) => input.paperLayer) &&
+	const standard = material as Material & { map?: Texture | null; alphaMap?: Texture | null };
+	const hasPaperTexture = Boolean(standard.map?.userData?.paperLayer || standard.alphaMap?.userData?.paperLayer);
+	if (!hasPaperTexture && !Object.values(inputs ?? {}).some((input) => input.paperLayer) &&
 			!surface?.homeUv && !surface?.diffuseAtlas && !scenePalette &&
 			!material.userData.foliage?.home && !material.userData.editorPreview?.gradient) return;
 
-	const uniforms = { texture: { value: null }, stride: { value: 0 } };
+	const tint = surface?.tintDyeParams;
+	const uniforms = {
+		texture: { value: null },
+		stride: { value: 0 },
+		tintDyeParams: { value: new Vector2(tint?.[0] ?? 0, tint?.[1] ?? 0) },
+	};
 	owners.set(material, uniforms);
 
 	const compile = material.onBeforeCompile;
@@ -89,6 +96,7 @@ export function installPaperMaterial(material: Material): void {
 		compile.call(this, shader, renderer);
 		shader.uniforms.nuanCustomData = uniforms.texture;
 		shader.uniforms.nuanCustomDataStride = uniforms.stride;
+		shader.uniforms.nuanTintDyeParams = uniforms.tintDyeParams;
 		shader.vertexShader = paperCustomDataVertex + '\n' + rawConsumers(expand(shader.vertexShader))
 			.replace(/void\s+main\s*\(\s*\)\s*\{/, `$&
 nuanPaperCustomData = nuanReadPaperCustomData();
@@ -112,10 +120,9 @@ nuanPaperCustomDataBytes = nuanEncodePaperCustomData(nuanPaperCustomData);`);
 			case 'raw-div25': layer = 'float(nuanPaperCustomData / 25u)';
 				break;
 			case 'hbc-decimal': {
-				const parameters = surface?.tintDyeParams;
-				if (!parameters) throw new Error('HBC array requires native tintDyeParams');
+				if (!surface?.tintDyeParams) throw new Error('HBC array requires native tintDyeParams');
 
-				layer = `nuanHBCLayer(vec2(${Number(parameters[0]).toFixed(8)}, ${Number(parameters[1]).toFixed(8)}), textureSize(${name}, 0).z)`;
+				layer = `nuanHBCLayer(nuanTintDyeParams, textureSize(${name}, 0).z)`;
 				break;
 			}
 			default: throw new Error(`Unsupported PaperCustomData recipe: ${recipe}`);
@@ -127,8 +134,24 @@ nuanPaperCustomDataBytes = nuanEncodePaperCustomData(nuanPaperCustomData);`);
 		shader.fragmentShader = paperCustomDataFragment + '\n' + fragment;
 	};
 
-	const signature = JSON.stringify([Object.entries(inputs ?? {}).map(([role, input]) => [role, input.paperLayer]), surface?.tintDyeParams, !!surface?.homeUv, !!surface?.diffuseAtlas, !!material.userData.foliage?.home, scenePalette]);
-	material.customProgramCacheKey = () => `${key}:paper-custom-data-2:${signature}`;
+	let layers = Object.entries(inputs ?? {})
+		.filter(([, input]) => input.paperLayer)
+		.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+		.map(([role, input]) => `${role}=${input.paperLayer}`)
+		.join(',');
+	if (!layers && hasPaperTexture) {
+		const parts: string[] = [];
+		if (standard.map?.userData?.paperLayer) parts.push(`map=${standard.map.userData.paperLayer}`);
+		if (standard.alphaMap?.userData?.paperLayer) parts.push(`alphaMap=${standard.alphaMap.userData.paperLayer}`);
+		layers = parts.join(',');
+	}
+	const flags =
+		(surface?.homeUv ? 1 : 0) |
+		(surface?.diffuseAtlas ? 2 : 0) |
+		(material.userData.foliage?.home ? 4 : 0) |
+		(scenePalette ? 8 : 0);
+	const programKey = `${key}:paper3:${layers}:${flags}`;
+	material.customProgramCacheKey = () => programKey;
 	material.needsUpdate = true;
 }
 

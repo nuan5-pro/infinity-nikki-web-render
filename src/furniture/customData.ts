@@ -30,6 +30,7 @@ export class CustomDataBuffer {
 	readonly stride: number;
 	readonly texture: DataTexture;
 	readonly capacity: number;
+	version = 0;
 	private readonly data: Uint32Array;
 	private readonly defaults: Uint32Array;
 	private readonly dirty = new Set<number>();
@@ -74,6 +75,7 @@ export class CustomDataBuffer {
 			changed = true;
 		}
 
+		if (changed) this.version++;
 		return changed;
 	}
 
@@ -84,6 +86,17 @@ export class CustomDataBuffer {
 
 		const start = from * this.stride;
 		this.set(to, this.data.subarray(start, start + this.defaults.length));
+	}
+
+	copySlotTo(from: number, target: CustomDataBuffer, to: number): void {
+		this.assertSlot(from);
+		target.assertSlot(to);
+		if (this.disposed || target.disposed || target.stride !== this.stride || target.defaults.length !== this.defaults.length) {
+			throw new RangeError('Incompatible custom-data storage copy');
+		}
+
+		const start = from * this.stride;
+		target.set(to, this.data.subarray(start, start + this.defaults.length));
 	}
 
 	copyTo(target: CustomDataBuffer, count: number): void {
@@ -158,6 +171,7 @@ highp uint nuanReadPaperCustomData() {
 
 export const paperCustomDataFragment = /* glsl */ `
 in highp vec4 nuanPaperCustomDataBytes;
+uniform vec2 nuanTintDyeParams;
 highp uint nuanPaperCustomData;
 highp uint nuanDecodePaperCustomData(highp vec4 value) {
   highp uvec4 bytes = uvec4(round(value));

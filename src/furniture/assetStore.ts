@@ -14,10 +14,8 @@ import {
 	type ModelAssetData,
 } from './assets.js';
 import { processGeometryForItem, type GeometryData } from './geometry.js';
-import { preparedGeometryInput, restorePreparedGeometry } from './prepared.js';
 import { applyHomeObjectLightDefault } from './lightDefault.js';
 import { GeometryProcessor } from './geometryProcessor.js';
-import { disposeNNClothResources } from '../materials/nncloth/nnclothMaterial.js';
 import { disposeWaterFxResources } from '../materials/water/waterFxAsset.js';
 import { disposeFoliageCycleAtlases } from '../materials/foliage/foliageShader.js';
 import { disposeRockProjectionCollections } from '../materials/layered/rockProjectionCollectionTexture.js';
@@ -158,7 +156,6 @@ export class FurnitureAssetStore {
 
 				releaseModels();
 
-				disposeNNClothResources(resources);
 				disposeWaterFxResources(resources);
 				disposeFoliageCycleAtlases(resources);
 				disposeRockProjectionCollections(resources);
@@ -189,31 +186,27 @@ export class FurnitureAssetStore {
 			};
 
 			try {
-				const prepared = config.prepared?.[`${this.tiers.model}:${this.tiers.material}`];
-				data = prepared
-					? await restorePreparedGeometry(await resources.readAsset(prepared),
-						await preparedGeometryInput(config, this.tiers, this.catalog), getMaterial)
-					: await processGeometryForItem(id, config, this.tiers, async (mesh) => {
-						signal.throwIfAborted();
+				data = await processGeometryForItem(id, config, this.tiers, async (mesh) => {
+					signal.throwIfAborted();
 
-						const asset = resolveFurnitureModel(mesh, this.tiers);
-						const key = furnitureAssetKey(asset);
-						let lease = modelLeases.get(key);
-						if (!lease) {
-							lease = this.cache.models.acquire(key, (signal) => this.loadModel(async () => {
-								signal.throwIfAborted();
-								return this.cache.load(this.root, this.decoderPath, asset, signal);
-							}));
-							modelLeases.set(key, lease);
-						}
+					const asset = resolveFurnitureModel(mesh, this.tiers);
+					const key = furnitureAssetKey(asset);
+					let lease = modelLeases.get(key);
+					if (!lease) {
+						lease = this.cache.models.acquire(key, (signal) => this.loadModel(async () => {
+							signal.throwIfAborted();
+							return this.cache.load(this.root, this.decoderPath, asset, signal);
+						}));
+						modelLeases.set(key, lease);
+					}
 
-						const [model, entries] = await Promise.all([
-							lease.ready,
-							Promise.all([...new Set(mesh.slots)].map(async (key) => [key, await getMaterial(key)] as const)),
-						]);
-						signal.throwIfAborted();
-						return assembleMeshAsset(model, mesh, new Map(entries));
-					}, undefined, { processor: this.cache.geometry, signal });
+					const [model, entries] = await Promise.all([
+						lease.ready,
+						Promise.all([...new Set(mesh.slots)].map(async (key) => [key, await getMaterial(key)] as const)),
+					]);
+					signal.throwIfAborted();
+					return assembleMeshAsset(model, mesh, new Map(entries));
+				}, { processor: this.cache.geometry, signal });
 				if (!data) throw new Error(`Furniture ${id} has no renderable geometry`);
 				if (!data.geometry.hasAttribute('nuanSourceMesh')) throw new Error('Prepared geometry lacks original component indices');
 				if (disposed) {
@@ -222,16 +215,22 @@ export class FurnitureAssetStore {
 
 					throw new Error('Geometry load cancelled');
 				}
-				if (prepared) await this.cache.geometry.prepare([data.geometry], [null], true, signal);
 
 				applyHomeObjectLightDefault(config, data.plainMaterials, data.meshBaseNames, data.slotMeshIndices);
 				for (const material of data.plainMaterials) {
-					if (material.userData.water) continue;
-					let family: ShadingFamily | undefined;
+					if (
+						material.userData.water ||
+						material.userData.waterFx ||
+						material.userData.scene?.relief ||
+						material.userData.scene?.optics ||
+						material.userData.longFeather ||
+						material.userData.clothStaticCore
+					) continue;
+					let family: ShadingFamily = 'standard';
 					if (material.userData.foliage) family = 'foliage';
 					else if (material.userData.layered) family = 'layered';
 					else if (material.userData.surface || material.userData.surfaceExtra || material.userData.miscSurface) family = 'surface';
-					if (family) applyShadingQuality(material, this.display.shadingQuality ?? 'original', family);
+					applyShadingQuality(material, this.display.shadingQuality ?? 'original', family);
 				}
 				return { config, data, releaseStaging: () => resources.releaseStaging(), dispose };
 			} catch (error) {

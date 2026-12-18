@@ -180,7 +180,7 @@ describe('bounded renderer-owned GPU preparation', () => {
 			expect(gpu.areReady(mesh, [material], scene, camera)).toBe(true);
 			expect(renderer.initTexture).toHaveBeenCalledExactlyOnceWith(next.texture);
 			expect(renderer.compile).toHaveBeenCalledTimes(1);
-			expect(renderer.compileAsync).toHaveBeenCalledTimes(1);
+			expect(renderer.compileAsync).not.toHaveBeenCalled();
 			gpu.dispose();
 			next.dispose();
 			mesh.geometry.dispose();
@@ -188,32 +188,30 @@ describe('bounded renderer-owned GPU preparation', () => {
 		},
 	);
 
-	it('refreshes generic uniform replacements during commit before publishing readiness', async () => {
+	it('refreshes generic uniform replacements while pending before publishing readiness', async () => {
 		const state = setup();
 		const { gpu, scene, camera, renderer, mesh, material } = state;
 		const previous = new Texture();
 		const next = new Texture();
 		const uniform = { value: previous };
 		material.onBeforeCompile = (shader) => { shader.uniforms.dynamicTexture = uniform; };
-		let commit!: () => void;
-		vi.mocked(renderer.compileAsync).mockImplementation(() => new Promise((resolve) => { commit = resolve; }));
 		gpu.beginFrame(scene, camera);
 		gpu.ensure(mesh, material, scene, camera);
 		state.complete();
 		gpu.beginFrame(scene, camera);
 		expect(renderer.initTexture).toHaveBeenCalledExactlyOnceWith(previous);
+		expect(gpu.areReady(mesh, [material], scene, camera)).toBe(true);
+
 		uniform.value = next;
 		invalidateMaterialBindings(material);
 		previous.dispose();
-		commit();
-		await Promise.resolve();
-		expect(gpu.getStats().completed).toBe(0);
 		expect(gpu.areReady(mesh, [material], scene, camera)).toBe(false);
+		expect(gpu.ensure(mesh, material, scene, camera)).toBe(false);
 		gpu.beginFrame(scene, camera);
 		expect(gpu.areReady(mesh, [material], scene, camera)).toBe(true);
 		expect(vi.mocked(renderer.initTexture).mock.calls.map(([texture]) => texture)).toEqual([previous, next]);
 		expect(renderer.compile).toHaveBeenCalledTimes(1);
-		expect(renderer.compileAsync).toHaveBeenCalledTimes(1);
+		expect(renderer.compileAsync).not.toHaveBeenCalled();
 		gpu.dispose();
 		next.dispose();
 	});
@@ -247,38 +245,60 @@ describe('bounded renderer-owned GPU preparation', () => {
 		}
 		expect(renderer.initTexture).toHaveBeenCalledExactlyOnceWith(next.texture);
 		expect(renderer.compile).toHaveBeenCalledTimes(2);
-		expect(renderer.compileAsync).toHaveBeenCalledTimes(2);
+		expect(renderer.compileAsync).not.toHaveBeenCalled();
 		gpu.dispose();
 		next.dispose();
 	});
 
-	it.each(['resolve', 'reject'] as const)(
-		'keeps a replacement job in flight when an older cancelled commit later %ss',
-		async (mode) => {
-			const state = setup();
-			const { gpu, scene, camera, renderer, mesh, material } = state;
-			let settle!: () => void;
-			vi.mocked(renderer.compileAsync).mockImplementationOnce(() => new Promise((resolve, reject) => {
-				settle = () => mode === 'resolve' ? resolve() : reject(new Error('retired commit'));
-			}));
-			state.complete();
-			gpu.beginFrame(scene, camera);
-			gpu.ensure(mesh, material, scene, camera);
-			gpu.beginFrame(scene, camera);
-			gpu.cancelMaterial(material);
-			gpu.ensure(mesh, material, scene, camera);
-			expect(gpu.getStats().pending).toBe(1);
-			settle();
-			await Promise.resolve();
-			await Promise.resolve();
-			expect(gpu.getStats()).toMatchObject({ pending: 1, completed: 0, errors: 0 });
-			gpu.beginFrame(scene, camera);
-			await Promise.resolve();
-			expect(gpu.areReady(mesh, [material], scene, camera)).toBe(true);
-			expect(gpu.getStats()).toMatchObject({ pending: 0, completed: 1, errors: 0 });
-			gpu.dispose();
-		},
-	);
+	it('compiles with a lightweight proxy light scene instead of re-traversing all scene meshes', () => {
+		const state = setup();
+		const { gpu, scene, camera, renderer, mesh, material } = state;
+		const light = new DirectionalLight();
+		const hiddenLight = new DirectionalLight();
+		hiddenLight.visible = false;
+		scene.add(light, hiddenLight);
+
+		const sceneTraverse = vi.spyOn(scene, 'traverseVisible');
+		let compiledScene: Scene | undefined;
+		vi.mocked(renderer.compile).mockImplementation((object, _camera, targetScene) => {
+			compiledScene = targetScene as Scene;
+			const visited: unknown[] = [];
+			compiledScene.traverseVisible((entry) => visited.push(entry));
+			expect(visited).toEqual([light]);
+			const value = (object as Mesh).material as MeshBasicMaterial;
+			renderer.properties.get(value).programs = new Map();
+		});
+
+		gpu.beginFrame(scene, camera);
+		expect(sceneTraverse).toHaveBeenCalledTimes(1);
+		gpu.ensure(mesh, material, scene, camera);
+		expect(compiledScene).toBeDefined();
+		expect(compiledScene).not.toBe(scene);
+		expect(Object.getPrototypeOf(compiledScene)).toBe(scene);
+		expect(compiledScene!.children).toEqual([light]);
+		expect(sceneTraverse).toHaveBeenCalledTimes(1);
+		gpu.dispose();
+	});
+
+	it('replaces a cancelled in-flight job cleanly without leaking pending slots', () => {
+		const state = setup();
+		const { gpu, scene, camera, mesh, material } = state;
+		gpu.beginFrame(scene, camera);
+		gpu.ensure(mesh, material, scene, camera);
+		expect(gpu.getStats().pending).toBe(1);
+
+		gpu.cancelMaterial(material);
+		expect(gpu.getStats()).toMatchObject({ pending: 0, cancelled: 1, completed: 0, errors: 0 });
+
+		gpu.ensure(mesh, material, scene, camera);
+		expect(gpu.getStats().pending).toBe(1);
+
+		state.complete();
+		gpu.beginFrame(scene, camera);
+		expect(gpu.areReady(mesh, [material], scene, camera)).toBe(true);
+		expect(gpu.getStats()).toMatchObject({ pending: 0, completed: 1, errors: 0 });
+		gpu.dispose();
+	});
 
 	it('submits independent dependency programs together while retaining the global in-flight bound', () => {
 		const state = setup({ maxCompiles: 100 });
@@ -324,22 +344,18 @@ describe('bounded renderer-owned GPU preparation', () => {
 		}
 	});
 
-	it.each(['dispose', 'context', 'reset'] as const)('does not revive a %s-retired commit after its promise resolves', async (mode) => {
+	it.each(['dispose', 'context', 'reset'] as const)('does not revive a %s-retired job after programs complete', (mode) => {
 		const state = setup();
 		const { gpu, scene, camera, renderer, mesh, material } = state;
-		let commit!: () => void;
-		vi.mocked(renderer.compileAsync).mockImplementationOnce(() => new Promise((resolve) => { commit = resolve; }));
 		gpu.beginFrame(scene, camera);
 		gpu.ensure(mesh, material, scene, camera);
-		state.complete();
-		gpu.beginFrame(scene, camera);
 		switch (mode) {
 		case 'dispose': material.dispose(); break;
 		case 'context': renderer.domElement.dispatchEvent(new Event('webglcontextlost')); break;
 		case 'reset': gpu.reset(); break;
 		}
-		commit();
-		await Promise.resolve();
+		state.complete();
+		gpu.beginFrame(scene, camera);
 		expect(gpu.getStats()).toMatchObject({ pending: 0, completed: 0, errors: 0 });
 		expect(gpu.areReady(mesh, [material], scene, camera)).toBe(false);
 		gpu.dispose();
@@ -523,7 +539,7 @@ describe('bounded renderer-owned GPU preparation', () => {
 		gpu.beginFrame(scene, camera);
 		await Promise.resolve();
 		expect(renderer.initTexture).toHaveBeenCalledTimes(2);
-		expect(renderer.compileAsync).toHaveBeenCalledTimes(1);
+		expect(renderer.compileAsync).not.toHaveBeenCalled();
 		expect(gpu.getStats().completed).toBe(1);
 		gpu.beginFrame(scene, camera);
 		expect(gpu.ensure(mesh, material, scene, camera)).toBe(true);

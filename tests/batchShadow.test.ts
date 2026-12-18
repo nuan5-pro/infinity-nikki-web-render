@@ -1,10 +1,13 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import {
 	Box3,
 	BoxGeometry,
 	DataArrayTexture,
 	MeshBasicMaterial,
+	MeshDepthMaterial,
+	MeshDistanceMaterial,
 	PerspectiveCamera,
+	RGBADepthPacking,
 	ShaderLib,
 	Texture,
 	UniformsUtils,
@@ -61,5 +64,97 @@ it.each(['depth', 'distance'])('keeps Paper uniforms available when %s shadow pr
 		for (const material of [plain, dyed]) material.dispose();
 		plain.map!.dispose();
 		dyed.map!.dispose();
+	}
+});
+
+it('uses shared opaque shadow materials for non-cutout plain batches without retaining source maps', () => {
+	const geometry = new BoxGeometry();
+	geometry.computeBoundingBox();
+	const mapA = new Texture();
+	const matA = new MeshBasicMaterial({ map: mapA });
+	const matB = new MeshBasicMaterial();
+	const makeAsset = (mat: MeshBasicMaterial, id: number) => ({
+		config: { id, componentCount: 1, customData: [0], colorings: {}, meshes: [] },
+		data: { geometry, mergedMaterial: mat, plainMaterials: [mat], boundingBox: geometry.boundingBox as Box3 },
+		dispose() {},
+	}) as unknown as LoadedFurniture;
+
+	const batchA = new FurnitureBatch(makeAsset(matA, 1), 8, 4096);
+	const batchB = new FurnitureBatch(makeAsset(matB, 2), 8, 4096);
+	try {
+		const depth = batchA.mesh.customDepthMaterial as MeshDepthMaterial;
+		const dist = batchA.mesh.customDistanceMaterial as MeshDistanceMaterial;
+		expect(depth).toBeInstanceOf(MeshDepthMaterial);
+		expect(depth.depthPacking).toBe(RGBADepthPacking);
+		expect(dist).toBeInstanceOf(MeshDistanceMaterial);
+		expect(batchB.mesh.customDepthMaterial).toBe(depth);
+		expect(batchB.mesh.customDistanceMaterial).toBe(dist);
+
+		// Simulate Three.js WebGLShadowMap.getDepthMaterial() writing source map onto customDepthMaterial.
+		depth.map = mapA;
+		depth.alphaMap = mapA;
+		expect(depth.map).toBeNull();
+		expect(depth.alphaMap).toBeNull();
+
+		const disposed = vi.fn();
+		depth.addEventListener('dispose', disposed);
+		batchA.dispose();
+		batchB.dispose();
+		expect(disposed).not.toHaveBeenCalled();
+	} finally {
+		geometry.dispose();
+		matA.dispose();
+		matB.dispose();
+		mapA.dispose();
+	}
+});
+
+it('uses owned shadow materials for cutout plain batches and resets map/alphaTest across mixed slots', () => {
+	const geometry = new BoxGeometry();
+	geometry.computeBoundingBox();
+	const cutoutMap = new Texture();
+	const opaqueMap = new Texture();
+	const cutout = new MeshBasicMaterial({ map: cutoutMap, alphaTest: 0.33 });
+	const opaque = new MeshBasicMaterial({ map: opaqueMap });
+	const asset = {
+		config: { id: 3, componentCount: 1, customData: [0], colorings: {}, meshes: [] },
+		data: {
+			geometry,
+			mergedMaterial: [cutout, opaque],
+			plainMaterials: [cutout, opaque],
+			boundingBox: geometry.boundingBox as Box3,
+		},
+		dispose() {},
+	} as unknown as LoadedFurniture;
+
+	const batch = new FurnitureBatch(asset, 8, 4096);
+	const camera = new PerspectiveCamera();
+	try {
+		const depth = batch.mesh.customDepthMaterial as MeshDepthMaterial;
+		expect(depth).toBeInstanceOf(MeshDepthMaterial);
+		expect(depth.map).toBe(cutoutMap);
+		expect(depth.alphaTest).toBe(0.33);
+
+		// Switching to the opaque slot clears map/alphaTest so the shadow pass never samples stale textures.
+		Reflect.apply(batch.mesh.onBeforeShadow, batch.mesh, [{}, batch.mesh, camera, camera, geometry, depth, { materialIndex: 1 }]);
+		expect(depth.map).toBeNull();
+		expect(depth.alphaMap).toBeNull();
+		expect(depth.alphaTest).toBe(0);
+
+		// Switching back to the cutout slot restores cutout map and alphaTest.
+		Reflect.apply(batch.mesh.onBeforeShadow, batch.mesh, [{}, batch.mesh, camera, camera, geometry, depth, { materialIndex: 0 }]);
+		expect(depth.map).toBe(cutoutMap);
+		expect(depth.alphaTest).toBe(0.33);
+
+		const disposed = vi.fn();
+		depth.addEventListener('dispose', disposed);
+		batch.dispose();
+		expect(disposed).toHaveBeenCalledOnce();
+	} finally {
+		geometry.dispose();
+		cutout.dispose();
+		opaque.dispose();
+		cutoutMap.dispose();
+		opaqueMap.dispose();
 	}
 });

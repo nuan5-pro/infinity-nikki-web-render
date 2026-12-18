@@ -323,7 +323,7 @@ describe('candidate preparation handoff', () => {
 
 			expect(await Promise.all(results)).toEqual([true, true, true]);
 			expect(renderer.compile).toHaveBeenCalledTimes(3);
-			expect(renderer.compileAsync).toHaveBeenCalledTimes(3);
+			expect(renderer.compileAsync).not.toHaveBeenCalled();
 			expect(renderer.initTexture).toHaveBeenCalledTimes(3);
 			const scans = scan.mock.calls.length;
 			const progress = vi.fn();

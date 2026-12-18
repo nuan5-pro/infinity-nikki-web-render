@@ -17,7 +17,7 @@ import { createTextureUploads } from './textureUploads.js';
 
 type Renderable = Object3D & { material?: Material | Material[]; geometry?: Mesh['geometry'] };
 
-type Program = { program: WebGLProgram; getUniforms(): unknown };
+type Program = { program: WebGLProgram; getUniforms(): unknown; isReady?: () => boolean };
 
 type Job = {
 	material: Material;
@@ -25,7 +25,6 @@ type Job = {
 	generation: number;
 	cancelled: boolean;
 	ready: boolean;
-	committed: boolean;
 	compile: Material['onBeforeCompile'];
 	sourceKey: string;
 	failed: boolean;
@@ -33,7 +32,6 @@ type Job = {
 	textures: Texture[];
 	uniforms?: Record<string, { value: unknown }>;
 	bindingRevision: number;
-	commit: () => Promise<unknown>;
 };
 
 export interface GpuPreparationOptions {
@@ -53,24 +51,25 @@ export function getGpuPreparationStats(renderer: WebGLRenderer) {
 	return contexts.get(renderer)?.getStats();
 }
 
-function materialKey(material: Material) {
-	const textures = Object.entries(material)
-		.filter(([, value]) => value instanceof Texture)
-		.map(([name, value]) => [name, value.uuid, value.channel, value.colorSpace]);
-	return JSON.stringify([
-		material.type,
-		material.customProgramCacheKey(),
-		material.defines,
-		material.side,
-		material.transparent,
-		material.forceSinglePass,
-		material.toneMapped,
-		material.alphaTest > 0,
-		material.alphaHash,
-		material.vertexColors,
-		material.premultipliedAlpha,
-		textures,
-	]);
+function definesKey(defines: Material['defines']): string {
+	if (!defines) return '';
+
+	let result = '';
+	for (const key in defines) result += `,${key}=${defines[key]}`;
+	return result;
+}
+
+function materialKey(material: Material): string {
+	let key = `${material.type}|${material.customProgramCacheKey()}|${material.side}|${material.transparent ? 1 : 0}|${material.forceSinglePass ? 1 : 0}|${material.toneMapped ? 1 : 0}|${material.alphaTest > 0 ? 1 : 0}|${material.alphaHash ? 1 : 0}|${material.vertexColors ? 1 : 0}|${material.premultipliedAlpha ? 1 : 0}|${definesKey(material.defines)}`;
+	const record = material as unknown as Record<string, unknown>;
+	for (const prop in record) {
+		const value = record[prop];
+		if (value instanceof Texture) {
+			key += `|${prop}:${value.uuid}:${value.channel}:${value.colorSpace}`;
+		}
+	}
+
+	return key;
 }
 
 function collectTextures(material: Material, uniforms: Record<string, { value: unknown }> | undefined) {
@@ -123,6 +122,10 @@ export function createGpuPreparation(renderer: WebGLRenderer, options: GpuPrepar
 
 	let owner: unknown;
 	let sceneState = '';
+	let proxyScene: Scene | undefined;
+	let proxySource: Scene | undefined;
+	let lightsScene: Scene | undefined;
+	const activeLights: Object3D[] = [];
 
 	let spent = 0;
 	let submissions = 0;
@@ -243,57 +246,62 @@ export function createGpuPreparation(renderer: WebGLRenderer, options: GpuPrepar
 		options.invalidate();
 	}
 
-	function getSceneState(scene: Scene, camera: Camera) {
-		const lights: unknown[] = [];
+	function collectSceneState(scene: Scene, camera: Camera, outLights?: Object3D[]): string {
+		let key = `${scene.uuid}|${renderer.shadowMap.enabled ? 1 : 0}|${renderer.shadowMap.type}|${renderer.toneMapping}|${renderer.outputColorSpace}|${scene.environment?.uuid ?? ''}|${scene.fog?.constructor.name ?? ''}|${camera.layers.mask}`;
 		scene.traverseVisible((object) => {
-			if ('isLight' in object && object.layers.test(camera.layers))
-				lights.push(object.type, object.uuid, object.castShadow);
+			if ('isLight' in object && object.layers.test(camera.layers)) {
+				outLights?.push(object);
+				key += `|${object.type}:${object.uuid}:${object.castShadow ? 1 : 0}`;
+			}
 		});
-		return JSON.stringify([
-			scene.uuid,
-			renderer.shadowMap.enabled,
-			renderer.shadowMap.type,
-			renderer.toneMapping,
-			renderer.outputColorSpace,
-			scene.environment?.uuid,
-			scene.fog?.constructor.name,
-			camera.layers.mask,
-			lights,
-		]);
+		return key;
 	}
 
-	function jobKey(object: Renderable, material: Material) {
+	function getCompilationScene(scene: Scene, camera: Camera): Scene {
+		if (lightsScene !== scene) {
+			activeLights.length = 0;
+			collectSceneState(scene, camera, activeLights);
+			lightsScene = scene;
+		}
+		if (proxySource !== scene || !proxyScene) {
+			proxySource = scene;
+			proxyScene = Object.create(scene) as Scene;
+			proxyScene.traverseVisible = (callback) => {
+				for (const light of activeLights) callback(light);
+			};
+		}
+
+		proxyScene.children = activeLights;
+		return proxyScene;
+	}
+
+	function objectKey(object: Renderable): string {
 		const target = renderer.getRenderTarget();
-		return JSON.stringify([
-			sceneState,
-			materialKey(material),
-			!!target,
-			target?.texture.colorSpace,
-			renderer.toneMapping,
-			renderer.outputColorSpace,
-			object.type,
-			'isInstancedMesh' in object,
-			'isBatchedMesh' in object,
-			'isSkinnedMesh' in object,
-			'instanceColor' in object && !!object.instanceColor,
-			object.geometry &&
-				Object.entries(object.geometry.attributes).map(([name, attribute]) => [
-					name,
-					attribute.itemSize,
-					attribute.normalized,
-				]),
-			object.receiveShadow,
-		]);
+		let key = `${target ? 1 : 0}:${target ? target.texture.colorSpace : ''}|${renderer.toneMapping}|${renderer.outputColorSpace}|${object.type}|${'isInstancedMesh' in object ? 1 : 0}|${'isBatchedMesh' in object ? 1 : 0}|${'isSkinnedMesh' in object ? 1 : 0}|${'instanceColor' in object && object.instanceColor ? 1 : 0}|${object.receiveShadow ? 1 : 0}`;
+		const attributes = object.geometry?.attributes;
+		if (attributes) {
+			for (const name in attributes) {
+				const attribute = attributes[name]!;
+				key += `|${name}:${attribute.itemSize}:${attribute.normalized ? 1 : 0}`;
+			}
+		}
+
+		return key;
+	}
+
+	function jobKey(object: Renderable, material: Material, objKey = objectKey(object)): string {
+		return `${sceneState}#${materialKey(material)}#${objKey}`;
 	}
 
 	/** Readiness checks never submit work or reset the per-frame budget. */
 	function areReady(object: Renderable, materials: Material[], scene: Scene, camera: Camera) {
-		if (disposed || lost || owner !== scene || sceneState !== getSceneState(scene, camera)) return false;
+		if (disposed || lost || owner !== scene || sceneState !== collectSceneState(scene, camera)) return false;
 
+		const objKey = objectKey(object);
 		const ready = (material: Material): boolean => {
 			if (materialNeedsFinalization(material, renderer, scene)) return false;
 
-			const job = records.get(material)?.get(jobKey(object, material));
+			const job = records.get(material)?.get(jobKey(object, material, objKey));
 			if (
 				!job?.ready ||
 				job.cancelled ||
@@ -311,7 +319,9 @@ export function createGpuPreparation(renderer: WebGLRenderer, options: GpuPrepar
 	function beginFrame(scene: Scene, camera: Camera, sceneOwner: unknown = scene) {
 		spent = submissions = uploaded = bytes = 0;
 
-		const state = getSceneState(scene, camera);
+		activeLights.length = 0;
+		const state = collectSceneState(scene, camera, activeLights);
+		lightsScene = scene;
 		if (owner !== sceneOwner) {
 			owner = sceneOwner;
 			reset();
@@ -353,7 +363,10 @@ export function createGpuPreparation(renderer: WebGLRenderer, options: GpuPrepar
 					failed = program;
 					break;
 				}
-				measured('compileCpuMs', () => program.getUniforms());
+				measured('compileCpuMs', () => {
+					program.getUniforms();
+					program.isReady?.();
+				});
 				readyPrograms.add(program.program);
 			}
 			if (failed) {
@@ -395,39 +408,7 @@ export function createGpuPreparation(renderer: WebGLRenderer, options: GpuPrepar
 
 			if (!complete) continue;
 			pending.delete(job);
-			if (job.committed) {
-				completeJob(job);
-				continue;
-			}
-			// All programs are now complete. compileAsync performs the renderer's
-			// normal readiness check without leaving uncancellable polling timers.
-			measured('compileCpuMs', () => job.commit())
-				.then(() => {
-					if (!valid(job)) {
-						cancel(job);
-						return;
-					}
-
-					job.committed = true;
-					job.programs = [];
-					refreshTextures(job);
-					if (texturesReady(job)) completeJob(job);
-					else {
-						pending.add(job);
-						options.invalidate();
-					}
-				})
-				.catch((error) => {
-					if (!valid(job)) {
-						cancel(job);
-						return;
-					}
-
-					job.failed = true;
-					stats.errors++;
-					cancel(job);
-					console.error('[GPU preparation]', error);
-				});
+			completeJob(job);
 		}
 
 		if (pending.size || compiling.size) options.invalidate();
@@ -452,7 +433,6 @@ export function createGpuPreparation(renderer: WebGLRenderer, options: GpuPrepar
 		for (const dependency of materialDependencies(material))
 			if (!ensure(object, dependency, scene, camera)) dependenciesReady = false;
 
-		const target = renderer.getRenderTarget();
 		const key = jobKey(object, material);
 		let variants = records.get(material);
 		if (!variants) {
@@ -477,48 +457,16 @@ export function createGpuPreparation(renderer: WebGLRenderer, options: GpuPrepar
 			return false;
 		}
 
-		if (
-			!canSubmit() ||
-			compiling.has(material)
-		) return false;
+		if (!canSubmit() || compiling.has(material)) return false;
+
 		// Borrow geometry/instance state without allocating a duplicate instance
 		// buffer or changing the object in the user's scene during compilation.
 		const carrier = Object.create(object) as Renderable;
 		carrier.children = [];
 		carrier.material = material;
 
-		const side = material.side;
-		const transparent = material.transparent;
-		const toneMapped = material.toneMapped;
-		const tone = renderer.toneMapping;
-		const colorSpace = renderer.outputColorSpace;
-
-		const scoped = <T>(action: () => T) => {
-			const previousTarget = renderer.getRenderTarget();
-			const previousTone = renderer.toneMapping;
-			const previousColorSpace = renderer.outputColorSpace;
-
-			const state = {
-				side: material.side,
-				transparent: material.transparent,
-				toneMapped: material.toneMapped,
-			};
-
-			try {
-				renderer.setRenderTarget(target);
-				renderer.toneMapping = tone;
-				renderer.outputColorSpace = colorSpace;
-				Object.assign(material, { side, transparent, toneMapped });
-				return action();
-			} finally {
-				Object.assign(material, state);
-				renderer.setRenderTarget(previousTarget);
-				renderer.toneMapping = previousTone;
-				renderer.outputColorSpace = previousColorSpace;
-			}
-		};
-
-		measured('compileCpuMs', () => scoped(() => renderer.compile(carrier, camera, scene)));
+		const compilationScene = getCompilationScene(scene, camera);
+		measured('compileCpuMs', () => renderer.compile(carrier, camera, compilationScene));
 
 		const properties = renderer.properties.get(material) as {
 			programs: Map<string, Program>;
@@ -531,7 +479,6 @@ export function createGpuPreparation(renderer: WebGLRenderer, options: GpuPrepar
 			generation,
 			cancelled: false,
 			ready: false,
-			committed: false,
 			failed: false,
 			compile: material.onBeforeCompile,
 			sourceKey: material.customProgramCacheKey(),
@@ -539,13 +486,6 @@ export function createGpuPreparation(renderer: WebGLRenderer, options: GpuPrepar
 			textures: collectTextures(material, properties.uniforms),
 			uniforms: properties.uniforms,
 			bindingRevision: materialBindingRevision(material),
-
-			commit: () =>
-				scoped(() =>
-					renderer.getContext().getExtension('KHR_parallel_shader_compile')
-						? renderer.compileAsync(carrier, camera, scene)
-						: Promise.resolve(renderer.compile(carrier, camera, scene)),
-				),
 		};
 
 		job.textures.forEach(watchTexture);
@@ -580,6 +520,10 @@ export function createGpuPreparation(renderer: WebGLRenderer, options: GpuPrepar
 		if (disposed) return;
 
 		disposed = true;
+		activeLights.length = 0;
+		lightsScene = undefined;
+		proxyScene = undefined;
+		proxySource = undefined;
 		texturePixels.dispose();
 		reset();
 		for (const release of [...releases.values()]) release();

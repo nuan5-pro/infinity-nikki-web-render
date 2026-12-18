@@ -74,6 +74,7 @@ export function createFurnitureLayer(context: RenderContext, options: FurnitureL
 
 	const preloads = new Map<number, AssetLease<LoadedFurniture>>();
 	const activePreloads = new Map<number, number>();
+	const activeBatches = new Map<number, number>();
 	const loaded = new Map<number, LoadedFurniture>();
 
 	let generation = 0;
@@ -93,6 +94,16 @@ export function createFurnitureLayer(context: RenderContext, options: FurnitureL
 
 	function alive() {
 		if (disposed || context.disposed) throw new Error('Furniture layer disposed');
+	}
+
+	function pinBatch(id: number) {
+		activeBatches.set(id, (activeBatches.get(id) ?? 0) + 1);
+	}
+
+	function unpinBatch(id: number) {
+		const count = (activeBatches.get(id) ?? 0) - 1;
+		if (count > 0) activeBatches.set(id, count);
+		else activeBatches.delete(id);
 	}
 
 	function changed() {
@@ -173,35 +184,31 @@ export function createFurnitureLayer(context: RenderContext, options: FurnitureL
 		}
 	}
 
-	async function populate(
-		target: State,
-		items: InstanceSnapshot[],
+	async function prepareBatches(
+		store: FurnitureAssetStore,
+		ids: number[],
+		counts: Map<number, number>,
+		reusePool: { batches?: Map<number, FurnitureBatch>; idle: Map<number, FurnitureBatch> } | undefined,
 		task: FurnitureTask,
 		signal: AbortSignal,
-		isCurrent: (id: string) => boolean = () => true,
+		check: () => void,
 	) {
-		const check = () => {
-			alive();
-			signal.throwIfAborted();
-			task.signal?.throwIfAborted();
-		};
-
 		check();
 
-		const counts = new Map<number, number>();
-		for (const item of items) counts.set(item.assetId, (counts.get(item.assetId) ?? 0) + 1);
-
-		const ids = [...counts.keys()].filter(id => !target.batches.has(id));
 		let completed = 0;
 		let prepared = 0;
 		let failed = false;
+		let firstError: unknown;
 		const acquired: BatchLease[] = [];
+		const fresh = new Map<number, FurnitureBatch>();
+		const reused = new Map<number, FurnitureBatch>();
+		const pinned: number[] = [];
 		const abort = () => { for (const { lease } of acquired) lease.release(); };
 		signal.addEventListener('abort', abort, { once: true });
 		task.signal?.addEventListener('abort', abort, { once: true });
 		try {
 			const results = await Promise.allSettled(ids.map(async (id) => {
-				const lease = target.store.acquire(id);
+				const lease = store.acquire(id);
 				acquired.push({ id, lease });
 				pending.add(lease);
 
@@ -209,12 +216,17 @@ export function createFurnitureLayer(context: RenderContext, options: FurnitureL
 				check();
 
 				const capacity = Math.max(32, counts.get(id)!);
-				const cached = target.idle.get(id);
-				const batch = cached ?? new FurnitureBatch(asset, capacity, context.renderer.capabilities.maxTextureSize);
-				target.idle.delete(id);
-				target.leases.set(id, lease);
-				target.batches.set(id, batch);
-				if (cached) cached.reuse(capacity);
+				const existing = reusePool?.batches?.get(id) ?? reusePool?.idle.get(id);
+				let batch: FurnitureBatch;
+				if (existing) {
+					batch = existing;
+					pinBatch(id);
+					pinned.push(id);
+					reused.set(id, batch);
+				} else {
+					batch = new FurnitureBatch(asset, capacity, context.renderer.capabilities.maxTextureSize);
+					fresh.set(id, batch);
+				}
 				task.onProgress?.({ phase: 'loading', completed: ++completed, total: ids.length });
 				await prepare(async () => {
 					check();
@@ -227,36 +239,22 @@ export function createFurnitureLayer(context: RenderContext, options: FurnitureL
 					task.onProgress?.({ phase: 'preparing', completed: ++prepared, total: ids.length });
 				});
 			}).map(operation => operation.catch(error => {
+				if (!failed) firstError = error;
 				failed = true;
 				throw error;
 			})));
 			const failure = results.find((result) => result.status === 'rejected');
-			if (failure?.status === 'rejected') throw failure.reason;
+			if (failure?.status === 'rejected') throw firstError ?? failure.reason;
 
 			check();
-
-			writeInstances(target, items, isCurrent);
-			for (const { id, lease } of acquired) {
-				const batch = target.batches.get(id);
-				if (batch && !batch.ids.length) {
-					batch.dispose();
-					target.batches.delete(id);
-					target.leases.delete(id);
-					lease.release();
-				}
-			}
-
-			check();
+			return { acquired, fresh, reused };
 		} catch (error) {
-			for (const { id, lease } of acquired) {
-				target.batches.get(id)?.dispose();
-				target.batches.delete(id);
-				target.leases.delete(id);
-				lease.release();
-			}
+			for (const batch of fresh.values()) batch.dispose();
+			for (const { lease } of acquired) lease.release();
 
 			throw error;
 		} finally {
+			for (const id of pinned) unpinBatch(id);
 			for (const { lease } of acquired) pending.delete(lease);
 
 			signal.removeEventListener('abort', abort);
@@ -285,6 +283,22 @@ export function createFurnitureLayer(context: RenderContext, options: FurnitureL
 		for (const batch of state?.batches.values() ?? []) batch.flush();
 	});
 
+	const prevSceneBeforeRender = context.scene.onBeforeRender;
+	const prevSceneAfterRender = context.scene.onAfterRender;
+	const sceneBeforeRender: typeof context.scene.onBeforeRender = (...args) => {
+		prevSceneBeforeRender.apply(context.scene, args);
+		if (!disposed) {
+			const camera = args[2];
+			for (const batch of state?.batches.values() ?? []) batch.beginRender(camera);
+		}
+	};
+	const sceneAfterRender: typeof context.scene.onAfterRender = (...args) => {
+		for (const batch of state?.batches.values() ?? []) batch.endRender();
+		prevSceneAfterRender.apply(context.scene, args);
+	};
+	context.scene.onBeforeRender = sceneBeforeRender;
+	context.scene.onAfterRender = sceneAfterRender;
+
 	async function replace(items: readonly FurnitureInstance[], selection: FurnitureAssetSelection, task: FurnitureTask = {}, preserveLive = false) {
 		alive();
 
@@ -296,40 +310,79 @@ export function createFurnitureLayer(context: RenderContext, options: FurnitureL
 		active = new AbortController();
 
 		const signal = active.signal;
-		const reused = state && !state.records.size && selection.model === tiers.model && selection.material === tiers.material
-			? state : undefined;
-		const candidate = makeState(selection, reused);
-		try {
-			await populate(candidate, values, task, signal);
+		const sameStore = Boolean(state && selection.model === tiers.model && selection.material === tiers.material);
+		const candidate = makeState(selection, sameStore ? state : undefined);
+		const counts = new Map<number, number>();
+		for (const item of values) counts.set(item.assetId, (counts.get(item.assetId) ?? 0) + 1);
+		const ids = [...counts.keys()];
+		const check = () => {
+			alive();
 			signal.throwIfAborted();
+			task.signal?.throwIfAborted();
 			if (generation !== current) throw new Error('Superseded furniture replacement');
+		};
+		try {
+			const reusePool = sameStore && state ? { batches: state.batches, idle: state.idle } : undefined;
+			const { acquired, fresh, reused } = await prepareBatches(candidate.store, ids, counts, reusePool, task, signal, check);
 
-			if (preserveLive) {
-				for (const [id, entry] of candidate.records) {
-					const live = state?.records.get(id);
-					if (!live) {
-						removeOne(candidate, id);
+			const previous = state;
+			const effective = preserveLive
+				? values.flatMap((item) => {
+					const live = previous?.records.get(item.id);
+					if (!live) return [];
+					return [{ ...item, matrix: live.matrix.clone(), customData: live.customData.slice() }];
+				})
+				: values;
+
+			if (sameStore && previous) {
+				for (const [id, batch] of previous.batches) {
+					if (reused.has(id)) continue;
+					if (fresh.has(id)) {
+						batch.dispose();
 						continue;
 					}
-
-					entry.matrix.copy(live.matrix);
-					entry.customData = live.customData.slice();
-					entry.batch.setMatrix(entry.slot, live.matrix);
-					entry.batch.data.set(entry.slot, live.customData);
+					batch.clear();
+					candidate.idle.set(id, batch);
 				}
 			}
 
-			const previous = state;
+			for (const [id, batch] of reused) {
+				candidate.idle.delete(id);
+				batch.clear();
+				batch.reuse(Math.max(32, counts.get(id)!));
+				candidate.batches.set(id, batch);
+			}
+			for (const [id, batch] of fresh) candidate.batches.set(id, batch);
+			for (const { id, lease } of acquired) candidate.leases.set(id, lease);
+
+			writeInstances(candidate, effective, () => true);
+
+			for (const { id, lease } of acquired) {
+				const batch = candidate.batches.get(id);
+				if (batch && !batch.ids.length) {
+					batch.clear();
+					candidate.batches.delete(id);
+					candidate.idle.set(id, batch);
+					candidate.leases.delete(id);
+					lease.release();
+				}
+			}
+
 			state = candidate;
 			tiers = { ...selection };
 			releasePreloads();
-			for (const batch of candidate.batches.values()) root.add(batch.mesh);
+			for (const batch of candidate.batches.values()) if (!batch.mesh.parent) root.add(batch.mesh);
 
-			destroy(previous, previous?.store === candidate.store);
+			if (sameStore && previous) {
+				for (const lease of previous.leases.values()) lease.release();
+			} else {
+				destroy(previous, false);
+			}
+
 			changed();
 			task.onProgress?.({ phase: 'ready', completed: items.length, total: items.length });
 		} catch (error) {
-			destroy(candidate, candidate.store === state?.store);
+			if (!sameStore) destroy(candidate, false);
 			throw error;
 		} finally {
 			if (generation === current) replacing = false;
@@ -471,7 +524,38 @@ export function createFurnitureLayer(context: RenderContext, options: FurnitureL
 				const additions = values.filter((item) => revisions.get(item.id) === request && !state!.records.has(item.id)).length;
 				if (state.records.size + additions > MAX_RENDER_INSTANCES) throw new RangeError('Furniture instance budget exceeded');
 
-				await populate(state, values, task, signal, (id) => revisions.get(id) === request);
+				const counts = new Map<number, number>();
+				for (const item of values) counts.set(item.assetId, (counts.get(item.assetId) ?? 0) + 1);
+				const ids = [...counts.keys()].filter((id) => !state!.batches.has(id));
+				const { acquired, fresh, reused } = await prepareBatches(
+					state.store, ids, counts, { idle: state.idle }, task, signal,
+					() => {
+						alive();
+						signal.throwIfAborted();
+						task.signal?.throwIfAborted();
+						if (generation !== expected || !state) throw new Error('Superseded furniture update');
+					},
+				);
+
+				for (const [id, batch] of reused) {
+					state.idle.delete(id);
+					batch.reuse(Math.max(32, counts.get(id)!));
+					state.batches.set(id, batch);
+				}
+				for (const [id, batch] of fresh) state.batches.set(id, batch);
+				for (const { id, lease } of acquired) state.leases.set(id, lease);
+
+				writeInstances(state, values, (id) => revisions.get(id) === request);
+				for (const { id, lease } of acquired) {
+					const batch = state.batches.get(id);
+					if (batch && !batch.ids.length) {
+						batch.clear();
+						state.batches.delete(id);
+						state.idle.set(id, batch);
+						state.leases.delete(id);
+						lease.release();
+					}
+				}
 				for (const batch of state.batches.values()) if (!batch.mesh.parent) root.add(batch.mesh);
 
 				changed();
@@ -554,7 +638,7 @@ export function createFurnitureLayer(context: RenderContext, options: FurnitureL
 			alive();
 			releasePreloads(true);
 			for (const [id, batch] of state?.idle ?? []) {
-				if (activePreloads.has(id)) continue;
+				if (activePreloads.has(id) || activeBatches.has(id)) continue;
 				batch.dispose();
 				state!.idle.delete(id);
 			}
@@ -601,9 +685,16 @@ export function createFurnitureLayer(context: RenderContext, options: FurnitureL
 			for (const lease of pending) lease.release();
 
 			pending.clear();
+			activeBatches.clear();
 			revisions.clear();
 			releasePreloads();
 			releaseFrame();
+			if (context.scene.onBeforeRender === sceneBeforeRender) {
+				context.scene.onBeforeRender = prevSceneBeforeRender;
+			}
+			if (context.scene.onAfterRender === sceneAfterRender) {
+				context.scene.onAfterRender = prevSceneAfterRender;
+			}
 			releaseContext();
 			destroy(state);
 			cache.dispose();

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { Box3, BoxGeometry, Matrix4, MeshBasicMaterial, Scene, Vector3 } from 'three';
+import { Box3, BoxGeometry, Color, DataArrayTexture, Matrix4, MeshBasicMaterial, PerspectiveCamera, Scene, Vector3 } from 'three';
 import type { FurnitureModelConfig } from '../src/furniture/types.js';
 import type { RenderContext } from '../src/runtime/context.js';
 
@@ -7,6 +7,9 @@ const deferred = vi.hoisted(() => ({
 	prepare: undefined as undefined | (() => Promise<boolean>),
 	load: undefined as undefined | ((id: number) => Promise<void>),
 	release: vi.fn(),
+	paperIds: new Set<number>(),
+	transparentIds: new Set<number>(),
+	storesCreated: 0,
 }));
 vi.mock('../src/furniture/assetStore.js', () => ({
 	FurnitureAssetCache: class {
@@ -17,12 +20,26 @@ vi.mock('../src/furniture/assetStore.js', () => ({
 		configs: Map<number, FurnitureModelConfig>;
 		geometry = new BoxGeometry();
 		material = new MeshBasicMaterial();
+		transparentMaterial = new MeshBasicMaterial({ transparent: true, opacity: 0.4 });
+		paperTexture = new DataArrayTexture(new Uint8Array(4), 1, 1, 1);
+		paperMaterial = new MeshBasicMaterial();
 
-		constructor(_catalog: unknown, configs: Map<number, FurnitureModelConfig>) { this.configs = configs; }
+		constructor(_catalog: unknown, configs: Map<number, FurnitureModelConfig>) {
+			this.configs = configs;
+			this.paperTexture.userData.paperLayer = 'raw';
+			this.paperMaterial.map = this.paperTexture;
+			this.paperMaterial.userData.textureInputs = { D: { paperLayer: 'raw' } };
+			deferred.storesCreated++;
+		}
 
 		acquire(id: number) {
+			const mat = deferred.paperIds.has(id)
+				? this.paperMaterial
+				: deferred.transparentIds.has(id)
+					? this.transparentMaterial
+					: this.material;
 			return { ready: (deferred.load?.(id) ?? Promise.resolve()).then(() => ({ config: this.configs.get(id)!, data: {
-				geometry: this.geometry, mergedMaterial: this.material, plainMaterials: [this.material],
+				geometry: this.geometry, mergedMaterial: mat, plainMaterials: [mat],
 				boundingBox: new Box3(new Vector3(-.5, -.5, -.5), new Vector3(.5, .5, .5)),
 			}, releaseStaging() {} })), release: vi.fn(() => deferred.release(id)) };
 		}
@@ -30,6 +47,9 @@ vi.mock('../src/furniture/assetStore.js', () => ({
 		dispose() {
 			this.geometry.dispose();
 			this.material.dispose();
+			this.transparentMaterial.dispose();
+			this.paperMaterial.dispose();
+			this.paperTexture.dispose();
 		}
 
 		clearUnused() {}
@@ -64,6 +84,9 @@ afterEach(() => {
 	deferred.prepare = undefined;
 	deferred.load = undefined;
 	deferred.release.mockClear();
+	deferred.paperIds.clear();
+	deferred.transparentIds.clear();
+	deferred.storesCreated = 0;
 });
 
 it('updates and removes individual slots without replacing untouched batches', async () => {
@@ -201,15 +224,17 @@ it('preserves live batches when preparation progress cancels an upsert', async (
 	layer.dispose();
 });
 
-it('reuses empty batches and shadow materials across scheme switches until cache eviction', async () => {
+it('uses shared opaque depth materials on plain batches and reuses Paper shadow materials across scheme switches until cache eviction', async () => {
 	const data = structuredClone(manifest);
 	data.furniture.push({ ...data.furniture[0]!, id: 2 });
+	deferred.paperIds.add(1170000001);
 	vi.stubGlobal('fetch', async () => ({ ok: true, json: async () => data }));
 	const layer = createFurnitureLayer(context(), { decoderPath: '/draco/' });
 	await layer.setup('/assets/');
 	await layer.replaceAll([{ id: 'a', assetId: 1170000001, matrix: new Matrix4().makeTranslation(1000, 0, 0) }]);
 	const mesh = layer.getInstance('a')!.mesh;
 	const depth = mesh.customDepthMaterial!;
+	expect(depth).toBeDefined();
 	const released = vi.fn();
 	depth.addEventListener('dispose', released);
 
@@ -219,6 +244,13 @@ it('reuses empty batches and shadow materials across scheme switches until cache
 	expect(mesh.count).toBe(0);
 	expect(released).not.toHaveBeenCalled();
 	await layer.replaceAll([{ id: 'b', assetId: 1170000002, matrix: new Matrix4() }]);
+	const plainDepth = layer.getInstance('b')!.mesh.customDepthMaterial!;
+	const plainDistance = layer.getInstance('b')!.mesh.customDistanceMaterial!;
+	expect(plainDepth).toBeDefined();
+	expect(plainDistance).toBeDefined();
+	expect(plainDepth).not.toBe(depth);
+	const plainReleased = vi.fn();
+	plainDepth.addEventListener('dispose', plainReleased);
 	layer.remove(['b']);
 	await layer.replaceAll([{ id: 'a2', assetId: 1170000001, matrix: new Matrix4().makeTranslation(-10, 0, 0), customData: [26, 158] }]);
 
@@ -232,8 +264,45 @@ it('reuses empty batches and shadow materials across scheme switches until cache
 	layer.remove(['a2']);
 	layer.clearUnused();
 	expect(released).toHaveBeenCalledOnce();
+	expect(plainReleased).not.toHaveBeenCalled();
 	await layer.replaceAll([{ id: 'a3', assetId: 1170000001, matrix: new Matrix4() }]);
 	expect(layer.getInstance('a3')!.mesh).not.toBe(mesh);
+	layer.dispose();
+	expect(plainReleased).not.toHaveBeenCalled();
+});
+
+it('reuses FurnitureAssetStore and live/idle batches across non-empty replaceAll scheme switches under the same tier', async () => {
+	const data = structuredClone(manifest);
+	data.furniture.push({ ...data.furniture[0]!, id: 2 });
+	vi.stubGlobal('fetch', async () => ({ ok: true, json: async () => data }));
+	const layer = createFurnitureLayer(context(), { decoderPath: '/draco/' });
+	await layer.setup('/assets/');
+	expect(deferred.storesCreated).toBe(1);
+
+	await layer.replaceAll([
+		{ id: 'a1', assetId: 1170000001, matrix: new Matrix4().makeTranslation(1, 0, 0) },
+		{ id: 'b1', assetId: 1170000002, matrix: new Matrix4().makeTranslation(2, 0, 0) },
+	]);
+	const mesh1 = layer.getInstance('a1')!.mesh;
+	const mesh2 = layer.getInstance('b1')!.mesh;
+
+	// Switch to scheme with only type 1: reuses store & mesh1, retires mesh2 to idle.
+	await layer.replaceAll([
+		{ id: 'a2', assetId: 1170000001, matrix: new Matrix4().makeTranslation(10, 0, 0) },
+	]);
+	expect(deferred.storesCreated).toBe(1);
+	expect(layer.getInstance('a2')!.mesh).toBe(mesh1);
+	expect(layer.getInstance('b1')).toBeUndefined();
+	expect(mesh2.parent).toBeNull();
+
+	// Switch back to scheme with type 2: reuses store & revives mesh2 from idle.
+	await layer.replaceAll([
+		{ id: 'b2', assetId: 1170000002, matrix: new Matrix4().makeTranslation(20, 0, 0) },
+	]);
+	expect(deferred.storesCreated).toBe(1);
+	expect(layer.getInstance('b2')!.mesh).toBe(mesh2);
+	expect(mesh2.parent).toBe(layer.root);
+	expect(mesh1.parent).toBeNull();
 	layer.dispose();
 });
 
@@ -409,5 +478,55 @@ it('retains a shared preload while an earlier caller is still preparing it', asy
 	await first;
 	layer.clearUnused();
 	expect(dispose).toHaveBeenCalledOnce();
+	layer.dispose();
+});
+
+it('sorts multi-instance transparent batches back-to-front during scene render while preserving canonical slot indices', async () => {
+	vi.stubGlobal('fetch', async () => ({ ok: true, json: async () => manifest }));
+	deferred.transparentIds.add(1170000001);
+	const render = context();
+	const layer = createFurnitureLayer(render, { decoderPath: '/draco/' });
+	await layer.setup('/assets/');
+
+	const nearMatrix = new Matrix4().makeTranslation(0, 0, 100);
+	const farMatrix = new Matrix4().makeTranslation(0, 0, 900);
+	await layer.replaceAll([
+		{ id: 'near', assetId: 1170000001, matrix: nearMatrix },
+		{ id: 'far', assetId: 1170000001, matrix: farMatrix },
+	]);
+
+	const nearRef = layer.getInstance('near')!;
+	const farRef = layer.getInstance('far')!;
+	expect(nearRef.index).toBe(0);
+	expect(farRef.index).toBe(1);
+
+	const mesh = nearRef.mesh;
+	mesh.setColorAt(0, new Color(1, 0, 0));
+	mesh.setColorAt(1, new Color(0, 0, 1));
+	mesh.instanceColor!.needsUpdate = true;
+
+	const camera = new PerspectiveCamera(50, 1, 1, 5000);
+	camera.position.set(0, 0, 0);
+	camera.updateMatrixWorld();
+
+	// During scene render: slot 0 in bound instanceMatrix must be the FAR instance (z=900), slot 1 the NEAR instance (z=100).
+	render.scene.onBeforeRender({} as never, render.scene, camera, {} as never);
+	const drawnFirst = new Matrix4().fromArray(mesh.instanceMatrix.array, 0);
+	const drawnSecond = new Matrix4().fromArray(mesh.instanceMatrix.array, 16);
+	expect(drawnFirst.elements[14]).toBe(900);
+	expect(drawnSecond.elements[14]).toBe(100);
+	expect(Array.from(mesh.instanceColor!.array.slice(0, 6))).toEqual([0, 0, 1, 1, 0, 0]);
+
+	// Outside scene render: canonical slots (0=near, 1=far) remain intact for picking/gizmo/outline.
+	render.scene.onAfterRender({} as never, render.scene, camera);
+	const canonicalFirst = new Matrix4();
+	const canonicalSecond = new Matrix4();
+	mesh.getMatrixAt(0, canonicalFirst);
+	mesh.getMatrixAt(1, canonicalSecond);
+	expect(canonicalFirst.elements[14]).toBe(100);
+	expect(canonicalSecond.elements[14]).toBe(900);
+	expect(layer.getInstance('near')!.index).toBe(0);
+	expect(layer.getInstance('far')!.index).toBe(1);
+
 	layer.dispose();
 });

@@ -3,7 +3,6 @@ import { createGroupPreparation } from './groupPreparation.js';
 import { prepareUniformArrayCache } from './uniformArrayCache.js';
 import { createShadowUpdates } from './shadowUpdates.js';
 import { prepareShadowPrograms } from './shadowPreparation.js';
-import { installNNClothRendererContext } from '../materials/nncloth/nnclothRendererContext.js';
 import { installParallaxCardPreviewContext } from '../materials/effects/parallaxCardPreview.js';
 import { installCharacterJewelPreviewContext } from '../materials/jewel/characterJewelPreview.js';
 import { releaseOutputUniforms, setOutputUniforms, type MaterialLighting } from './lighting.js';
@@ -42,8 +41,7 @@ export function createRenderContext(options: RenderContextOptions) {
 	const invalidateAnimation = () => { if (!disposed && isAnimating()) options.invalidate(); };
 	let preparation: ReturnType<typeof createGroupPreparation>;
 	try {
-		cleanups.push(installMaterialClock(renderer, materialClock));
-		cleanups.push(installNNClothRendererContext(renderer));
+		cleanups.push(installMaterialClock(renderer, materialClock, invalidateAnimation));
 		cleanups.push(installParallaxCardPreviewContext(renderer, scene, {
 			invalidate: invalidateAnimation, clock: materialClock.read, isAnimating,
 
@@ -89,6 +87,7 @@ export function createRenderContext(options: RenderContextOptions) {
 			return true;
 		},
 		invalidate: options.invalidate,
+		getCamera: () => options.getCamera(),
 		/** Pause or resume material time without advancing across the paused interval. */
 		setMaterialAnimation(enabled: boolean) {
 			if (disposed) throw new Error('Render context disposed');

@@ -136,20 +136,26 @@ function fixture() {
 		signal.throwIfAborted();
 		return { width: 1, height: 1, data: new Uint8Array([rgb[0]!, 45, 67, alpha ? 0 : 255]) };
 	});
+	const imageDecode = vi.fn(async (bytes: Uint8Array<ArrayBuffer>) => {
+		const texture = new DataTexture(new Uint8Array([bytes[0]!, 45, 67, 255]), 1, 1);
+		texture.flipY = false;
+		texture.needsUpdate = true;
+		return texture;
+	});
 
 	const createOwner = () => {
-		const owner = new FurnitureResources({ textures, rawResources: {}, bundles: bundle.bundles }, '/', cache, undefined, fetch);
+		const owner = new FurnitureResources({ textures, rawResources: {}, bundles: bundle.bundles }, '/', cache, imageDecode, fetch);
 		owners.push(owner);
 		return owner;
 	};
 	const owner = createOwner();
 
-	return { owner, createOwner, decode, fetch, textures };
+	return { owner, createOwner, decode, imageDecode, fetch, textures };
 }
 
 describe('split-image native paper arrays', () => {
 	it('rehydrates retired 2D pixels before assembling a complete array and retains its independent copy', async () => {
-		const { owner, decode } = fixture();
+		const { owner, decode, imageDecode } = fixture();
 		const source = await owner.image('a', 'full') as DataTexture;
 		owner.releaseStaging();
 		expect(source.image.data).toBeNull();
@@ -164,7 +170,9 @@ describe('split-image native paper arrays', () => {
 			expect(source.image.data).toBeNull();
 			expect(array.image.data).toEqual(expected);
 			expect(await owner.arrayImage(['a', 'b'], 'full')).toBe(array);
-			expect(decode).toHaveBeenCalledTimes(3);
+			// 'a' has an alpha sidecar (pixelDecoder x2: initial + rehydrate); 'b' has no alpha sidecar (fast imageDecode x1).
+			expect(decode).toHaveBeenCalledTimes(2);
+			expect(imageDecode).toHaveBeenCalledTimes(1);
 		} finally {
 			vi.unstubAllGlobals();
 		}
@@ -204,14 +212,16 @@ describe('split-image native paper arrays', () => {
 		expect(disposed).toHaveBeenCalledOnce();
 	});
 
-	it('keeps alpha quality in the cache identity and also supplies ordinary 2D bindings', async () => {
-		const { owner, decode } = fixture();
+	it('keeps alpha quality in the cache identity and routes no-alpha rgb-alpha images through the fast image decoder', async () => {
+		const { owner, decode, imageDecode } = fixture();
 		const full = await owner.image('a', 'full') as DataTexture;
 		const lite = await owner.image('a', 'lite') as DataTexture;
 		expect(full.image.data).toEqual(new Uint8Array([1, 45, 67, 0]));
 		expect(lite.image.data).toEqual(new Uint8Array([1, 45, 67, 255]));
 		expect(await owner.image('a', 'full')).toBe(full);
-		expect(decode).toHaveBeenCalledTimes(2);
+		expect(await owner.image('a', 'lite')).toBe(lite);
+		expect(decode).toHaveBeenCalledTimes(1);
+		expect(imageDecode).toHaveBeenCalledTimes(1);
 	});
 
 	it('shares complete arrays across content aliases and owners until the last lease releases', async () => {

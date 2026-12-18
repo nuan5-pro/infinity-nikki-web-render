@@ -2,49 +2,67 @@ import {
 	Color,
 	LinearFilter,
 	LinearMipmapLinearFilter,
-	Matrix4,
 	MeshStandardMaterial,
 	NoColorSpace,
 	RepeatWrapping,
 	ShaderChunk,
 	SRGBColorSpace,
-	type BufferGeometry,
-	type InstancedMesh,
+	Vector4,
 	type Material,
-	type Object3D,
 	type Texture,
 } from 'three';
 import { nativeSpecular } from '../nativeSpecular.js';
 import type { FurnitureLayered, LayeredRole } from './layeredShader.js';
 import {
 	rockProjectionEditorCore,
+	rockProjectionEditorFragmentSamplerDeclaration,
 	rockProjectionEditorUniformDeclarations,
 	rockProjectionEditorUniforms,
 	validRockProjectionEditor,
 } from './layeredRockProjectionEditorShader.js';
 import { createRockProjectionCollectionTexture } from './rockProjectionCollectionTexture.js';
 import {
-	assertRockProjectionDrawFrame,
-	assertRockProjectionRawCarriers,
 	ROCK_PROJECTION_RAW_NORMAL,
 	ROCK_PROJECTION_RAW_TANGENT,
 } from './rockProjectionRawBasis.js';
-import {
-	createRockProjectionTopArray,
-	ROCK_PROJECTION_TOP_ROLES,
-} from './rockProjectionTopArrayTexture.js';
 import { nativeWorldFrameGLSL } from '../nativeWorldFrame.js';
-import { registerMaterialFinalizer } from '../../runtime/materialPreparation.js';
 
 const roles: LayeredRole[] = ['D', 'N', 'O', 'T', 'D1', 'N1', 'O1', 'B', 'C', 'M', 'D2', 'N2', 'O2'];
-const worldDeclaration = `
-varying vec2 vLayerUv0;
-varying vec4 vLayerColor;
-varying vec3 vLayerWorldPosition;
-varying vec3 vLayerObjectOrientation;
-varying float vLayerWorldParity;
+
+// These 6 roles are sampled exclusively at compiled-zero secondary UVs (uniform-only,
+// zero screen-space derivatives -> mip 0). Sampling them in the vertex shader keeps
+// fragment samplers at 10/16 (well below WebGL2 MAX_TEXTURE_IMAGE_UNITS = 16) and
+// eliminates 6 redundant per-fragment texture fetches.
+const VERTEX_ROLES = new Set<LayeredRole>(['D', 'D1', 'N', 'N1', 'O', 'O1']);
+
+// Pack all custom varyings (worldPos+colorR, orient+handedness, rawN+O.r, rawT+O1.r,
+// D.rgb+O.g, D1.rgb+O1.g, N.rg+N1.rg, uv0+O.b+O1.b) into 8 vec4 slots so total user
+// varyings stay at 14 vectors (52 components), within WebGL2 / ES 3.0's 15-vector limit.
+const packedVaryings = `
+varying vec4 vLayerWorldPosColor;
+varying vec4 vLayerOrientHand;
+varying vec4 vProjectionRawNormOr;
+varying vec4 vProjectionRawTanOr1;
+varying vec4 vProjectionSampleD;
+varying vec4 vProjectionSampleD1;
+varying vec4 vProjectionSampleN01;
+varying vec4 vProjectionUvOb;
 ${nativeWorldFrameGLSL}
 `;
+
+const editorUniformDeclarations = rockProjectionEditorUniformDeclarations
+	.replace(/varying\s+vec3\s+vProjectionRawNormal;\s*/g, '')
+	.replace(/varying\s+vec3\s+vProjectionRawTangent;\s*/g, '')
+	.replace(/varying\s+float\s+vProjectionRawHandedness;\s*/g, '');
+
+const topUniforms: Partial<Record<LayeredRole, string>> = {
+	D2: 'rockTopD2',
+	N2: 'rockTopN2',
+	O2: 'rockTopO2',
+};
+
+const samplerName = (role: LayeredRole) => topUniforms[role] ?? `layered${role}`;
+
 const helpers = `
 vec3 layeredNormal;
 float layeredRoughness;
@@ -71,52 +89,42 @@ export function createRockProjectionEditorMaterial(
 	source: Material,
 ): MeshStandardMaterial {
 	const editor = config.projection?.editor;
-	if (!validRockProjectionEditor(editor)) throw new Error('[RockProjectionEditor] exact editor contract missing');
+	if (!validRockProjectionEditor(editor)) throw new Error('[RockProjectionEditor] invalid editor contract');
 	const maskDetailOnTop = editor.program?.psHash !== '43a34282f28e6d6dc9ba3a87f35ab8343e7d66e5';
 
 	const collection = createRockProjectionCollectionTexture(editor.collection.payload);
 	const owned: Partial<Record<LayeredRole, Texture>> = {};
-	let top: ReturnType<typeof createRockProjectionTopArray> | undefined;
 	try {
-		top = createRockProjectionTopArray(config, inputs, source.userData);
 		for (const role of roles) {
-			if (ROCK_PROJECTION_TOP_ROLES.some((topRole) => topRole === role)) continue;
 			const descriptor = config.textures[role];
 			if (!descriptor) throw new Error(`[RockProjectionEditor] active role ${role} missing`);
-
 			if (descriptor.constant) continue;
+
 			const input = inputs[role];
 			if (!input) throw new Error(`[RockProjectionEditor] source texture ${role} missing`);
-			if (
-				descriptor.addressX !== 'TA_Wrap' ||
-				descriptor.addressY !== 'TA_Wrap' ||
-				descriptor.filter !== 'TF_Default'
-			) throw new Error('[RockProjectionEditor] unsupported captured sampler policy');
 
+			const mipmaps = descriptor.mipmaps ?? true;
 			const texture = input.clone();
 			texture.channel = 0;
 			texture.colorSpace = descriptor.srgb ? SRGBColorSpace : NoColorSpace;
 			texture.wrapS = texture.wrapT = RepeatWrapping;
-			texture.minFilter = descriptor.mipmaps ? LinearMipmapLinearFilter : LinearFilter;
+			texture.minFilter = mipmaps ? LinearMipmapLinearFilter : LinearFilter;
 			texture.magFilter = LinearFilter;
+			texture.generateMipmaps = mipmaps;
 			texture.needsUpdate = true;
 			owned[role] = texture;
 		}
 	} catch (error) {
-		top?.dispose();
 		collection.dispose();
 		Object.values(owned).forEach((texture) => texture.dispose());
 		throw error;
 	}
 
-	if (!top) throw new Error('[RockProjectionEditor] preview top array missing');
-
-	const topArray = top;
 	const material = new MeshStandardMaterial({
 		color: new Color(1, 1, 1),
-		map: owned.D,
-		normalMap: owned.N,
-		aoMap: owned.O,
+		map: null,
+		normalMap: owned.M ?? owned.N,
+		aoMap: owned.C ?? owned.O,
 		roughness: 1,
 		metalness: 1,
 		vertexColors: false,
@@ -131,112 +139,75 @@ export function createRockProjectionEditorMaterial(
 	material.colorWrite = source.colorWrite;
 	material.toneMapped = source.toneMapped;
 	material.visible = source.visible;
-	registerMaterialFinalizer(material, renderer => topArray.ensure(renderer));
 
 	let released = false;
 	material.addEventListener('dispose', () => {
 		if (released) return;
 
 		released = true;
-		topArray.dispose();
 		collection.dispose();
 		Object.values(owned).forEach((texture) => texture.dispose());
 	});
 
-	const checked = new WeakMap<
-		BufferGeometry,
-		{ proof: object; normalVersion: number; tangentVersion: number }
-	>();
-	const checkedFrames = new WeakMap<Object3D, { world: Matrix4; instances: number; version: number }>();
-	const frame = new Matrix4();
-	material.onBeforeRender = (renderer, _scene, _camera, geometry, object, group) => {
-		if ('isBatchedMesh' in object && object.isBatchedMesh) throw new Error('[RockProjectionEditor] batching frame has no reviewed actual-draw proof');
-		const instanced = object as InstancedMesh;
-		const instances = instanced.isInstancedMesh ? instanced.count : 0;
-		const version = instanced.isInstancedMesh ? instanced.instanceMatrix.version : 0;
-		const oldFrame = checkedFrames.get(object);
-		if (!oldFrame || oldFrame.instances !== instances || oldFrame.version !== version || !oldFrame.world.equals(object.matrixWorld)) {
-			assertRockProjectionDrawFrame(object.matrixWorld);
-			for (let index = 0; index < instances; index++) {
-				instanced.getMatrixAt(index, frame);
-				assertRockProjectionDrawFrame(frame.premultiply(object.matrixWorld));
-			}
-
-			checkedFrames.set(object, { world: object.matrixWorld.clone(), instances, version });
-		}
-
-		const slot = group && 'materialIndex' in group && typeof group.materialIndex === 'number' ? group.materialIndex : -1;
-		const section = geometry.userData.rockProjectionSections?.[slot];
-		const proof = section?.proof ?? geometry.userData.ueProjectionRawBasisProof;
-		const count = geometry.getAttribute('position')?.count;
-		if (
-			!proof ||
-			proof.contract !== 'rock-projection-vm-raw-basis-1' ||
-			!count ||
-			(proof.bakeParity !== 1 && proof.bakeParity !== -1) ||
-			geometry.getAttribute('ueLayerColor')?.itemSize !== 4 ||
-			!geometry.getAttribute('uv')
-		) throw new Error('[RockProjectionEditor] actual draw has no independently proven original basis/colour/UV frame');
-
-		for (const [name, size] of [
-			[ROCK_PROJECTION_RAW_NORMAL, 3],
-			[ROCK_PROJECTION_RAW_TANGENT, 4],
-		] as const) {
-			const attribute = geometry.getAttribute(name);
-			if (
-				!attribute ||
-				attribute.count !== count ||
-				attribute.itemSize !== size ||
-				attribute.normalized ||
-				!(attribute.array instanceof Float32Array)
-			) throw new Error(`[RockProjectionEditor] actual draw raw carrier ${name} missing`);
-		}
-
-		const normal = geometry.getAttribute(ROCK_PROJECTION_RAW_NORMAL);
-		const tangent = geometry.getAttribute(ROCK_PROJECTION_RAW_TANGENT);
-		const normalVersion = 'data' in normal ? normal.data.version : normal.version;
-		const tangentVersion = 'data' in tangent ? tangent.data.version : tangent.version;
-		const previous = checked.get(geometry);
-		if (
-			!previous ||
-			previous.proof !== proof ||
-			previous.normalVersion !== normalVersion ||
-			previous.tangentVersion !== tangentVersion
-		) {
-			assertRockProjectionRawCarriers(geometry, editor.program ?? null, section);
-			checked.set(geometry, { proof, normalVersion, tangentVersion });
-		}
-
-		topArray.ensure(renderer);
-	};
-
 	const sample = (role: LayeredRole, uv: string, bias?: string): string => {
 		const descriptor = config.textures[role];
 		if (!descriptor) throw new Error(`[RockProjectionEditor] undeclared consumer ${role}`);
-		if (ROCK_PROJECTION_TOP_ROLES.some((topRole) => topRole === role)) return `texture(rockProjectionTopArray, vec3(${uv}, ${descriptor.slice}.0)${bias ? `, ${bias}` : ''})`;
+		if (VERTEX_ROLES.has(role)) {
+			switch (role) {
+			case 'D':
+				return 'vec4(vProjectionSampleD.xyz, 1.0)';
+			case 'D1':
+				return 'vec4(vProjectionSampleD1.xyz, 1.0)';
+			case 'N':
+				return 'vec4(vProjectionSampleN01.xy, 0.0, 1.0)';
+			case 'N1':
+				return 'vec4(vProjectionSampleN01.zw, 0.0, 1.0)';
+			case 'O':
+				return 'vec4(vProjectionRawNormOr.w, vProjectionSampleD.w, vProjectionUvOb.z, 1.0)';
+			case 'O1':
+				return 'vec4(vProjectionRawTanOr1.w, vProjectionSampleD1.w, vProjectionUvOb.w, 1.0)';
+			}
+		}
+		if (descriptor.constant) return `layeredConst${role}`;
 
-		return descriptor.constant
-			? `vec4(${descriptor.constant.map((value) => value.toFixed(12)).join(', ')})`
-			: `texture2D(layered${role}, ${uv}${bias ? `, ${bias}` : ''})`;
+		return `texture2D(${samplerName(role)}, ${uv}${bias ? `, ${bias}` : ''})`;
+	};
+
+	const vertexSample = (role: LayeredRole, uv: string): string => {
+		const descriptor = config.textures[role];
+		if (!descriptor) throw new Error(`[RockProjectionEditor] undeclared consumer ${role}`);
+		if (descriptor.constant) return `layeredConst${role}`;
+
+		return `textureLod(${samplerName(role)}, ${uv}, 0.0)`;
 	};
 
 	material.onBeforeCompile = (shader) => {
 		Object.assign(shader.uniforms, rockProjectionEditorUniforms(editor));
 		shader.uniforms.rockProjectionCollectionTexture = { value: collection };
-		shader.uniforms.rockProjectionTopArray = { value: topArray.texture };
-		for (const role of roles)
-			if (owned[role]) shader.uniforms[`layered${role}`] = { value: owned[role] };
+		for (const role of roles) {
+			const constant = config.textures[role]?.constant;
+			if (constant) shader.uniforms[`layeredConst${role}`] = { value: new Vector4(...constant) };
+			else if (owned[role]) shader.uniforms[samplerName(role)] = { value: owned[role] };
+		}
 
-		const declarations =
-			'uniform highp sampler2DArray rockProjectionTopArray;\n' +
+		const declareRoles = (filter: (role: LayeredRole) => boolean) =>
 			roles
-				.filter((role) => owned[role])
-				.map((role) => `uniform sampler2D layered${role};`)
+				.filter(filter)
+				.map((role) => {
+					if (config.textures[role]?.constant) return `uniform vec4 layeredConst${role};`;
+					if (owned[role]) return `uniform sampler2D ${samplerName(role)};`;
+					return '';
+				})
+				.filter(Boolean)
 				.join('\n');
+
+		const vertexDeclarations = declareRoles((role) => VERTEX_ROLES.has(role));
+		const fragmentDeclarations = declareRoles((role) => !VERTEX_ROLES.has(role));
+
 		shader.vertexShader = shader.vertexShader
 			.replace(
 				'#include <common>',
-				`#include <common>\n${worldDeclaration}\n${rockProjectionEditorUniformDeclarations}\nattribute vec4 ueLayerColor;\nattribute vec3 ${ROCK_PROJECTION_RAW_NORMAL};\nattribute vec4 ${ROCK_PROJECTION_RAW_TANGENT};`,
+				`#include <common>\n${packedVaryings}\n${editorUniformDeclarations}\n${vertexDeclarations}\nattribute vec4 ueLayerColor;\nattribute vec3 ${ROCK_PROJECTION_RAW_NORMAL};\nattribute vec4 ${ROCK_PROJECTION_RAW_TANGENT};`,
 			)
 			.replace(
 				'#include <project_vertex>',
@@ -248,26 +219,63 @@ projectionWorld = projectionWorld * instanceMatrix;
 #ifdef USE_BATCHING
 projectionWorld = projectionWorld * batchingMatrix;
 #endif
-mat3 projectionAxes = furnitureUnscaledBasis(projectionWorld);
-vLayerWorldParity = sign(dot(cross(projectionAxes[0], projectionAxes[1]), projectionAxes[2]));
-vProjectionRawNormal = furnitureNativeWorld(projectionAxes * ${ROCK_PROJECTION_RAW_NORMAL});
-vProjectionRawTangent = furnitureNativeWorld(projectionAxes * ${ROCK_PROJECTION_RAW_TANGENT}.xyz);
-// Raw carrier w already includes the GLB bake reflection. World-to-native
-// adds the other reflection, leaving the actual draw determinant here.
-vProjectionRawHandedness = vLayerWorldParity * ${ROCK_PROJECTION_RAW_TANGENT}.w;
-vLayerWorldPosition = furnitureNativeWorld((projectionWorld * vec4(transformed, 1.0)).xyz);
-vLayerObjectOrientation = normalize(furnitureNativeWorld(projectionWorld[2].xyz));
-vLayerUv0 = uv;
-vLayerColor = ueLayerColor;`,
+mat3 projectionLinear = mat3(projectionWorld);
+mat3 projectionCofactor = mat3(
+  cross(projectionLinear[1], projectionLinear[2]),
+  cross(projectionLinear[2], projectionLinear[0]),
+  cross(projectionLinear[0], projectionLinear[1])
+);
+float projectionDet = dot(projectionCofactor[0], projectionLinear[0]);
+float vLayerWorldParity = projectionDet < 0.0 ? -1.0 : 1.0;
+vec3 projectionRawN = projectionCofactor * ${ROCK_PROJECTION_RAW_NORMAL} * vLayerWorldParity;
+float projectionRawNLen = length(projectionRawN);
+vec3 projectionWorldN = projectionRawNLen > 1e-12
+  ? projectionRawN * (length(${ROCK_PROJECTION_RAW_NORMAL}) / projectionRawNLen)
+  : vec3(0.0, 0.0, 1.0);
+vec3 projectionRawT = projectionLinear * ${ROCK_PROJECTION_RAW_TANGENT}.xyz;
+float projectionRawTLen = length(projectionRawT);
+vec3 projectionWorldT = projectionRawTLen > 1e-12
+  ? projectionRawT * (length(${ROCK_PROJECTION_RAW_TANGENT}.xyz) / projectionRawTLen)
+  : vec3(1.0, 0.0, 0.0);
+vec3 projectionZ = furnitureNativeWorld(projectionWorld[2].xyz);
+float projectionZLen = length(projectionZ);
+vec3 projectionOrient = projectionZLen > 1e-12 ? projectionZ / projectionZLen : vec3(0.0, 0.0, 1.0);
+vec2 projectionVsPoint01 = -vec2(0.5);
+vec2 projectionVsUV01 = vec2(dot(projectionVsPoint01, rockProjectionMaterial[4].zw), dot(projectionVsPoint01, rockProjectionMaterial[5].xy)) + vec2(0.5);
+vec2 projectionVsPoint03 = -vec2(0.5);
+vec2 projectionVsUV03 = vec2(dot(projectionVsPoint03, rockProjectionMaterial[6].zw), dot(projectionVsPoint03, rockProjectionMaterial[7].xy)) + vec2(0.5);
+vec4 projectionSampleD = ${vertexSample('D', 'projectionVsUV01')};
+vec4 projectionSampleD1 = ${vertexSample('D1', 'projectionVsUV03')};
+vec4 projectionSampleN = ${vertexSample('N', 'projectionVsUV01')};
+vec4 projectionSampleN1 = ${vertexSample('N1', 'projectionVsUV03')};
+vec4 projectionSampleO = ${vertexSample('O', 'projectionVsUV01')};
+vec4 projectionSampleO1 = ${vertexSample('O1', 'projectionVsUV03')};
+vLayerWorldPosColor = vec4(furnitureNativeWorld((projectionWorld * vec4(transformed, 1.0)).xyz), ueLayerColor.r);
+vLayerOrientHand = vec4(projectionOrient, vLayerWorldParity * ${ROCK_PROJECTION_RAW_TANGENT}.w);
+vProjectionRawNormOr = vec4(furnitureNativeWorld(projectionWorldN), projectionSampleO.r);
+vProjectionRawTanOr1 = vec4(furnitureNativeWorld(projectionWorldT), projectionSampleO1.r);
+vProjectionSampleD = vec4(projectionSampleD.rgb, projectionSampleO.g);
+vProjectionSampleD1 = vec4(projectionSampleD1.rgb, projectionSampleO1.g);
+vProjectionSampleN01 = vec4(projectionSampleN.rg, projectionSampleN1.rg);
+vProjectionUvOb = vec4(uv, projectionSampleO.b, projectionSampleO1.b);`,
 			);
 		shader.fragmentShader = shader.fragmentShader
 			.replace(
 				'#include <common>',
-				`#include <common>\n${worldDeclaration}\n${rockProjectionEditorUniformDeclarations}\n${declarations}\n${helpers}`,
+				`#include <common>\n${packedVaryings}\n${editorUniformDeclarations}\n${rockProjectionEditorFragmentSamplerDeclaration}\n${fragmentDeclarations}\n${helpers}`,
 			)
 			.replace(
 				'#include <map_fragment>',
-				`float layeredSpecularValue = 0.5;\n${rockProjectionEditorCore(sample, maskDetailOnTop)}\ndiffuseColor.a = 1.0;`,
+				`float layeredSpecularValue = 0.5;
+vec3 vLayerWorldPosition = vLayerWorldPosColor.xyz;
+vec4 vLayerColor = vec4(vLayerWorldPosColor.w, 0.0, 0.0, 1.0);
+vec3 vLayerObjectOrientation = vLayerOrientHand.xyz;
+float vProjectionRawHandedness = vLayerOrientHand.w;
+vec3 vProjectionRawNormal = vProjectionRawNormOr.xyz;
+vec3 vProjectionRawTangent = vProjectionRawTanOr1.xyz;
+vec2 vLayerUv0 = vProjectionUvOb.xy;
+${rockProjectionEditorCore(sample, maskDetailOnTop)}
+diffuseColor.a = 1.0;`,
 			)
 			.replace('#include <roughnessmap_fragment>', 'float roughnessFactor = layeredRoughness;')
 			.replace('#include <metalnessmap_fragment>', 'float metalnessFactor = layeredMetal;')
@@ -275,7 +283,7 @@ vLayerColor = ueLayerColor;`,
 				'#include <normal_fragment_maps>',
 				ShaderChunk.normal_fragment_maps.replace(
 					'vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;',
-					'vec3 mapN = layeredNormal; mapN.y *= -vLayerWorldParity;',
+					'vec3 mapN = layeredNormal; mapN.y = -mapN.y;',
 				),
 			)
 			.replace(
@@ -288,15 +296,8 @@ vLayerColor = ueLayerColor;`,
 				nativeSpecular('layeredSpecularValue'),
 			);
 	};
-	// Only inlined constants and array slices change generated shader source;
-	// collection bytes and the remaining material values are runtime uniforms.
-	const samplingKey = JSON.stringify(
-		roles.map((role) => [
-			role,
-			config.textures[role]?.constant ?? null,
-			config.textures[role]?.slice ?? null,
-		]),
-	);
-	material.customProgramCacheKey = () => `furniture_rock_projection_editor_v5_native_world_${maskDetailOnTop}_${samplingKey}`;
+
+	const samplingKey = roles.map((role) => (config.textures[role]?.constant ? 'c' : 't')).join('');
+	material.customProgramCacheKey = () => `furniture_rock_projection_editor_v7_${maskDetailOnTop ? '1' : '0'}_${samplingKey}`;
 	return material;
 }

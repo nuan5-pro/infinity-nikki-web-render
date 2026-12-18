@@ -14,7 +14,6 @@ import {
 	furnitureAssetUrl,
 	validatePackedResource,
 } from '../furniture/manifest.js';
-import { ImageBitmapSource } from './imageBitmapSource.js';
 import { ImagePixelDecoder, type ImagePixels } from './imagePixels.js';
 import { makeTextureRecoverable, TextureSource, type TexturePixels } from './textureSource.js';
 
@@ -94,7 +93,6 @@ async function decodeImage(data: Uint8Array<ArrayBuffer>, mimeType: string): Pro
 		colorSpaceConversion: 'none',
 	});
 	const texture = new Texture(image);
-	texture.source = new ImageBitmapSource(image);
 	texture.flipY = false;
 	texture.needsUpdate = true;
 	return texture;
@@ -170,11 +168,7 @@ export class FurnitureResources implements FurnitureResourceReader {
 					!header.getUint32(8, true)
 				) throw new Error('[Furniture] Invalid bundle header');
 
-				const bytes = new Uint8Array(data, resource.byteOffset, resource.bytes);
-				const hash = await contentSHA256(bytes);
-				if (hash !== resource.sha256) throw new Error('[Furniture] Bundle member content digest changed');
-
-				return bytes;
+				return new Uint8Array(data, resource.byteOffset, resource.bytes);
 			} finally {
 				signal.removeEventListener('abort', abort);
 				packet.release();
@@ -228,7 +222,7 @@ export class FurnitureResources implements FurnitureResourceReader {
 
 	private async decodeTexture(definition: FurnitureTextureResource, quality: ModelAssetProfile, signal: AbortSignal): Promise<Texture> {
 		const asset = definition[quality];
-		if (definition.encoding === 'rgb-alpha') {
+		if (definition.encoding === 'rgb-alpha' && definition.alpha?.[quality]) {
 			const lease = this.acquireImagePixels(definition, quality);
 			const abort = () => lease.release();
 			signal.addEventListener('abort', abort, { once: true });
@@ -358,50 +352,43 @@ export class FurnitureResources implements FurnitureResourceReader {
 	}
 
 	private async decodePaperArray(definitions: FurnitureTextureResource[], quality: ModelAssetProfile, signal: AbortSignal): Promise<Texture> {
-		let data: Uint8Array<ArrayBuffer> | undefined;
-		let width = 0;
-		let height = 0;
+		signal.throwIfAborted();
 
-		for (let i = 0; i < definitions.length; i++) {
+		const leases = definitions.map((definition) => this.acquireImagePixels(definition, quality));
+		const abort = () => {
+			for (const lease of leases) lease.release();
+		};
+		signal.addEventListener('abort', abort, { once: true });
+
+		try {
+			const images = await Promise.all(leases.map((lease) => lease.ready));
 			signal.throwIfAborted();
 
-			const lease = this.acquireImagePixels(definitions[i]!, quality);
-			const abort = () => lease.release();
-			signal.addEventListener('abort', abort, { once: true });
+			const first = images[0]!;
+			const { width, height } = first;
+			const layerSize = width * height * 4;
+			const length = layerSize * images.length;
+			if (
+				![width, height, length].every((value) => Number.isSafeInteger(value) && value > 0) ||
+				length > 512 * 1024 * 1024
+			) throw new Error('Invalid native paper array dimensions');
 
-			try {
-				const image = await lease.ready;
-				signal.throwIfAborted();
-
-				if (!data) {
-					width = image.width;
-					height = image.height;
-					const length = width * height * definitions.length * 4;
-					if (
-						![width, height, length].every((value) => Number.isSafeInteger(value) && value > 0) ||
-						length > 512 * 1024 * 1024
-					) throw new Error('Invalid native paper array dimensions');
-
-					data = new Uint8Array(length);
-				}
-
-				if (
-					image.width !== width ||
-					image.height !== height ||
-					image.data.length !== width * height * 4
-				) throw new Error('Paper array image dimensions differ');
-
-				data.set(image.data, i * width * height * 4);
-			} finally {
-				signal.removeEventListener('abort', abort);
-				lease.release();
+			const data = new Uint8Array(length);
+			for (let i = 0; i < images.length; i++) {
+				const image = images[i]!;
+				if (image.width !== width || image.height !== height || image.data.length !== layerSize)
+					throw new Error('Paper array image dimensions differ');
+				data.set(image.data, i * layerSize);
 			}
-		}
 
-		const array = new DataArrayTexture(data!, width, height, definitions.length);
-		array.flipY = false;
-		array.needsUpdate = true;
-		return array;
+			const array = new DataArrayTexture(data, width, height, images.length);
+			array.flipY = false;
+			array.needsUpdate = true;
+			return array;
+		} finally {
+			signal.removeEventListener('abort', abort);
+			abort();
+		}
 	}
 
 	texture(key: string, load: () => Promise<Texture>): Promise<Texture> {

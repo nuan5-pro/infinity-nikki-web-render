@@ -20,7 +20,6 @@ import {
 	cloneSourceMaterialForItem,
 	type MaterialRegistry,
 } from '../materials/factory.js';
-import { assertNNClothMaterialAdmission, bindNNClothResources } from '../materials/nncloth/nnclothMaterial.js';
 import { assertWaterFxMaterialAdmission, bindWaterFxResources } from '../materials/water/waterFxAsset.js';
 import { createSourceMaterial } from '../materials/definition.js';
 import { fetchFurnitureAsset, type FurnitureResources } from '../resources/resources.js';
@@ -53,6 +52,8 @@ export interface MeshAssetEntry {
 	material: Material;
 	localMatrix: Matrix4;
 	baseName: string | null;
+	slotId?: string;
+	admission?: Record<string, unknown>;
 }
 
 export interface MeshAssetData {
@@ -147,7 +148,6 @@ export async function createMaterialAssetData(
 	const materialRegistry = buildMaterialRegistryFromDefinition(definition, resources, quality);
 	const material = await createSourceMaterial(definition, resources, quality);
 	try {
-		bindNNClothResources(material, resources);
 		bindWaterFxResources(material, resources);
 
 		const foliage = readFurnitureFoliage(material.userData.foliage);
@@ -197,13 +197,14 @@ export function assembleMeshAsset(model: ModelAssetData, config: FurnitureMeshCo
 				localMatrix: entry.localMatrix,
 				material: source,
 				baseName: null,
+				slotId: id,
+				admission: entry.admission,
 			});
 			for (const key of Object.keys(entry.admission))
 				if (key in source.userData) throw new Error(`[Furniture] Conflicting geometry/material ownership: ${key}`);
 
 			source.userData = { ...source.userData, ...entry.admission };
 			finalizeMaterialForGeometry(source, entry.geometry);
-			assertNNClothMaterialAdmission(source);
 			assertWaterFxMaterialAdmission(source);
 
 			const base = resolveMaterialBaseName(source);
