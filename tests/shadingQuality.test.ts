@@ -39,27 +39,32 @@ describe('shared shading quality', () => {
 		const original = vi.fn();
 		material.onBeforeCompile = original;
 		applyEnvironmentLighting(material);
+		const envOnlyShader = compile(material);
 		applyShadingQuality(material, 'performance', family);
 		const shader = compile(material);
-		expect(original).toHaveBeenCalledOnce();
-		expect(shader.vertexShader).toBe(ShaderLib.standard.vertexShader);
+		expect(original).toHaveBeenCalledTimes(2);
+		expect(shader.vertexShader).toBe(envOnlyShader.vertexShader);
+		expect(shader.vertexShader).toContain('editorTangentParity');
 		expect(material.normalMap).toBe(normalMap);
 		expect(material.map).toBe(map);
 		expect(material.alphaTest).toBe(0.5);
 		expect(shader.fragmentShader).toContain('#include <alphatest_fragment>');
 		expect(shader.fragmentShader.includes('#undef USE_NORMALMAP_TANGENTSPACE')).toBe(family === 'foliage');
 		expect(shader.fragmentShader).toContain('editorEnvironmentSpecularTint');
+		expect(shader.fragmentShader).toContain('#define EDITOR_METAL_ONLY_IBL');
 	});
 
-	it('keeps metallic reflections and coloured highlights in economy', () => {
+	it('keeps metallic reflections weighted by metalness and coloured highlights in economy', () => {
 		const material = applyShadingQuality(new MeshStandardMaterial(), 'economy', 'standard');
 		const shader = compile(material);
 		expect(shader.fragmentShader).toContain('#include <bsdfs>');
 		expect(shader.fragmentShader).toContain('material.specularColorBlended');
 		expect(shader.fragmentShader).toContain('if (material.metalness > 0.01) radiance += getIBLRadiance');
-		expect(shader.fragmentShader).toContain('geometryNormal, 0.8)');
+		expect(shader.fragmentShader).toContain('reflectedLight.indirectSpecular += material.metalness * radiance * EnvironmentBRDF(');
+		expect(shader.fragmentShader).toContain('geometryNormal, max(material.roughness, 0.35))');
 		expect(shader.fragmentShader).toContain('#undef USE_NORMALMAP_TANGENTSPACE');
 		expect(shader.fragmentShader).toContain('#define EDITOR_SUPER_PERFORMANCE');
+		expect(material.customProgramCacheKey()).toContain('-v4');
 		expect(shader.vertexShader).toBe(ShaderLib.standard.vertexShader);
 	});
 

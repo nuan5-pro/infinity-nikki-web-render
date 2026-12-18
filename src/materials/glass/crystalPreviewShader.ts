@@ -11,6 +11,7 @@ import {
 	SRGBColorSpace,
 	Vector2,
 	Vector4,
+	type BufferGeometry,
 	type Texture,
 } from 'three';
 
@@ -29,7 +30,7 @@ export interface FurnitureCrystalPreview {
 	family: 'crystal-preview';
 	parameters: [number, number, number, number][];
 	requiredUv: number[];
-	dayPhase: 1;
+	dayPhase: number;
 	textures: Record<string, CrystalTexture>;
 }
 
@@ -60,7 +61,7 @@ export function readFurnitureCrystalPreview(value: unknown): FurnitureCrystalPre
 		!p.requiredUv.includes(0) ||
 		new Set(p.requiredUv).size !== p.requiredUv.length ||
 		!p.requiredUv.every((uv) => Number.isInteger(uv) && uv >= 0 && uv <= 3) ||
-		p.dayPhase !== 1 ||
+		!Number.isFinite(p.dayPhase) ||
 		!p.textures
 	) return null;
 
@@ -72,21 +73,11 @@ export function readFurnitureCrystalPreview(value: unknown): FurnitureCrystalPre
 			typeof t.sRGB !== 'boolean' ||
 			typeof t.mipmaps !== 'boolean' ||
 			typeof t.nearest !== 'boolean' ||
-			t.rgbScale !== 1 ||
+			!Number.isFinite(t.rgbScale) ||
+			t.rgbScale < 1 ||
 			![t.addressX, t.addressY].every((a) => ['TA_Wrap', 'TA_Clamp', 'TA_Mirror'].includes(a))
 		) return null;
 	}
-
-	if (
-		[6, 37, 38, 43, 44, 46, 47, 50, 62, 74, 90, 91, 103].some((i) => p.parameters[i]![0] !== 0) ||
-		p.parameters[16]![3] !== 0 ||
-		p.parameters[92]!.some((v) => v !== 0) ||
-		p.parameters[99]!.some((v) => v !== 0) ||
-		[98, 100].some((i) => p.parameters[i]!.some((v) => v !== 1)) ||
-		p.parameters[20]![0] < 1 ||
-		p.parameters[26]![0] <= 0 ||
-		p.parameters[54]![0] <= 0
-	) return null;
 
 	for (const index of [17, 22, 32, 49, 60, 67, 73, 89]) {
 		if (p.parameters[index]!.some((weight, uv) => weight !== 0 && !p.requiredUv.includes(uv))) return null;
@@ -128,13 +119,12 @@ const core = /* glsl */ `
 vec3 view=isOrthographic?vec3(0,0,1):normalize(-vCrystalPosition);
 vec3 geometric=normalize(vCrystalNormal);
 mat3 frame=crystalFrame(geometric);
-vec2 viewTangent=vec2(dot(frame[0],view),-dot(frame[1],view));
+vec2 viewTangent=vec2(dot(frame[0],view),dot(frame[1],view));
 vec2 normalRG=texture2D(crystalN,crystalUV(crystalP[17])*crystalP[18].xy).rg*2.0-1.0;
-normalRG.y=-normalRG.y;
 vec3 mapped=frame*vec3(normalRG,sqrt(max(1.0-dot(normalRG,normalRG),0.0)));
 vec3 normal=normalize(mix(geometric,mapped,crystalP[19].x));
 vec4 mask=texture2D(crystalO,crystalUV(crystalP[32]));
-float distanceRatio=clamp(length(vCrystalPosition)*100.0/crystalP[26].x,0.0,1.0);
+float distanceRatio=clamp(length(vCrystalPosition)*100.0/max(crystalP[26].x,1e-5),0.0,1.0);
 float parallax=mix(crystalP[24].x,crystalP[24].x*crystalP[25].x,distanceRatio)*.25-.125;
 vec2 glintUV=crystalUV(crystalP[22])*crystalP[23].x+viewTangent*parallax;
 vec2 glintA=texture2D(crystalC,glintUV).rg;
@@ -223,9 +213,13 @@ export function createCrystalPreviewMaterial(config: FurnitureCrystalPreview, te
 	});
 	material.userData.crystalPreview = config;
 	material.addEventListener('dispose', () => Object.values(bound).forEach((texture) => texture.dispose()));
+	const validatedGeometries = new WeakSet<BufferGeometry>();
 	material.onBeforeRender = (_renderer, _scene, _camera, geometry) => {
-		for (const uv of config.requiredUv) {
-			if (!geometry.getAttribute(uv === 0 ? 'uv' : `uv${uv}`)) throw new Error(`CrystalPreview missing source UV${uv}`);
+		if (!validatedGeometries.has(geometry)) {
+			for (const uv of config.requiredUv) {
+				if (!geometry.getAttribute(uv === 0 ? 'uv' : `uv${uv}`)) throw new Error(`CrystalPreview missing source UV${uv}`);
+			}
+			validatedGeometries.add(geometry);
 		}
 
 		if (!geometry.boundingBox) geometry.computeBoundingBox();

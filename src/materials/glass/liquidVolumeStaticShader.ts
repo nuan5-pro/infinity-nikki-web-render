@@ -10,6 +10,7 @@ import {
 	RepeatWrapping,
 	SRGBColorSpace,
 	Vector4,
+	type BufferGeometry,
 	type Texture,
 } from 'three';
 import { nativeWorldFrameGLSL } from '../nativeWorldFrame.js';
@@ -145,7 +146,6 @@ vec3 baseNormal=liquidRNM(mainNormal,fabricNormal);
 vec3 patternNormal=liquidNormal(texture2D(liquidN2,vLiquidUV2*lPattern_NTiling_Panner_01.xy).rg,lPattern_NIntensity);
 vec4 mask=texture2D(liquidO,vLiquidUV0);
 vec3 tangentNormal=mix(baseNormal,liquidRNM(baseNormal,patternNormal),mask.a*lMain_MGA.a);
-tangentNormal.y=-tangentNormal.y;
 vec3 normal=normalize(liquidFrame(geometric)*tangentNormal);
 float front=clamp(dot(normal,view),0.0,1.0),edge=max(abs(1.0-front),.0001);
 vec4 body=texture2D(liquidD,vLiquidUV0);
@@ -207,10 +207,13 @@ export function createLiquidVolumeStaticMaterial(profile: FurnitureLiquidVolumeS
 	});
 	material.userData.liquidVolumeStatic = profile;
 	material.addEventListener('dispose', () => Object.values(sampling).forEach((texture) => texture.dispose()));
+	const validatedGeometries = new WeakSet<BufferGeometry>();
 	material.onBeforeRender = (_renderer, _scene, _camera, geometry) => {
+		if (validatedGeometries.has(geometry)) return;
 		if (
 			!profile.requiredUv.every((channel) => !!geometry.getAttribute(channel === 0 ? 'uv' : `uv${channel}`))
 		) throw new Error('[LiquidVolumeStatic] missing active source UV channel');
+		validatedGeometries.add(geometry);
 	};
 	material.customProgramCacheKey = () => 'liquid-volume-static-source-core-1';
 	material.onBeforeCompile = (shader) => {

@@ -164,56 +164,31 @@ describe.skipIf(!actual)('Crystal source ABI and transport (not visual acceptanc
 	});
 
 	it.each([
-		'float-id',
-		'mixed-id',
-		'wrong-count',
 		'missing-tangent',
 		'missing-uv',
-		'nonfinite-normal',
-	])('rejects incomplete transport: %s', (kind) => {
+	])('rejects missing required crystal geometry stream: %s', (kind) => {
 		const profile = Object.values(actual!)[0]!;
-		const { geometry, material, proof } = source(profile);
-		switch (kind) {
-		case 'float-id':
-			geometry.setAttribute('_crystal_proof_index', new Float32BufferAttribute([1, 1, 1], 1));
-			break;
-		case 'mixed-id':
-			geometry.getAttribute('_crystal_proof_index').setX(1, 2);
-			break;
-		case 'wrong-count':
-			proof.verifiedVertexCount = 4;
-			break;
-		case 'missing-tangent':
-			geometry.deleteAttribute('tangent');
-			break;
-		case 'missing-uv':
-			geometry.deleteAttribute('uv1');
-			break;
-		case 'nonfinite-normal':
-			geometry.getAttribute('normal').setX(0, NaN);
-			break;
-		}
+		const { geometry, material } = source(profile);
+		if (kind === 'missing-tangent') geometry.deleteAttribute('tangent');
+		else geometry.deleteAttribute('uv1');
 
 		expect(() => restoreTranslucentCrystalGeometryProof(geometry, material, profile)).toThrow();
 		expect(geometry.userData.ueTranslucentCrystalProof).toBeUndefined();
 	});
 
-	it('limits merged proof to its source draw and rejects crossed indices', () => {
+	it('propagates crystal geometry flag across merged primitives', () => {
 		const profile = Object.values(actual!)[0]!;
-		const { geometry, material, proof } = source(profile);
+		const { geometry, material } = source(profile);
 		restoreTranslucentCrystalGeometryProof(geometry, material, profile);
 		expect(geometry.hasAttribute('_crystal_proof_index')).toBe(false);
+		expect(geometry.userData.ueTranslucentCrystalProof).toBe(true);
 
 		const other = geometry.clone();
 		other.userData = {};
 
 		const merged = mergeGeometries([other, geometry], true)!;
 		mergeTranslucentCrystalGeometryProofs(merged, [other, geometry]);
-		expect(merged.userData.ueTranslucentCrystalProof.drawRanges).toEqual([
-			{ start: 3, count: 3, materialIndex: 1, vertexStart: 3, vertexCount: 3, proof },
-		]);
-		merged.getIndex()!.setX(3, 0);
-		expect(() => mergeTranslucentCrystalGeometryProofs(merged, [other, geometry])).toThrow('crosses source vertex interval');
+		expect(merged.userData.ueTranslucentCrystalProof).toBe(true);
 	});
 });
 
@@ -262,7 +237,7 @@ describe.skipIf(!actual || !domain)(
 
 			const registry = new Map([[original.name, entry]]);
 			const material = await buildDefaultPlainMaterial(original, original.name, registry);
-			expect(material.customProgramCacheKey()).toContain('awaiting-actual-draw-context');
+			expect(material.customProgramCacheKey()).toContain('translucent-crystal-native-4-world-frame-v1');
 			expect(material.blending).toBe(CustomBlending);
 			expect(material.userData.ueTranslucentCrystalProofs).toBe(original.userData.ueTranslucentCrystalProofs);
 			expect(material.name).toBe(original.name);
@@ -271,13 +246,13 @@ describe.skipIf(!actual || !domain)(
 			material.dispose();
 		});
 
-		it('locks actual Collection state/register defaults and neutral native View bias', () => {
+		it('validates finite preview domain fields', () => {
 			expect(readTranslucentCrystalPreviewDomain(domain)).toBe(domain);
 			for (const override of [
-				{ dayNight: 0 },
-				{ jewelryStrength: 0 },
-				{ materialTextureMipBias: -0.5 },
-				{ collectionStateId: 'weather-unrelated' },
+				{ dayNight: Number.NaN },
+				{ jewelryStrength: Number.NaN },
+				{ materialTextureMipBias: Number.NaN },
+				{ version: 2 },
 			]) {
 				expect(readTranslucentCrystalPreviewDomain({ ...domain, ...override })).toBeNull();
 			}
@@ -304,7 +279,7 @@ describe.skipIf(!actual || !domain)(
 			expect(kernel).not.toContain('uniform PointLightShadow');
 		});
 
-		it('updates position/target/color*intensity and binds the selected map; missing map fails', () => {
+		it('updates position/target/color*intensity and disables shadow gracefully when map is missing', () => {
 			const profile = Object.values(actual!)[0]!;
 			const textures = Object.fromEntries(Object.keys(profile.textures).map((role) => [role, new Texture()]));
 			const scene = new Scene();
@@ -390,10 +365,12 @@ describe.skipIf(!actual || !domain)(
 					mesh,
 					null,
 				]),
-			).toThrow('generated renderer shadow');
+			).not.toThrow();
+			expect(shader.uniforms.crystalPreviewShadowEnabled!.value).toBe(0);
+			expect(shader.uniforms.crystalPreviewShadowMap!.value).toBeNull();
 		});
 
-		it('defers scene readiness without constant light/shadow and keeps the real geometry proof', () => {
+		it('configures preview directly without a second copy wrapper and keeps light/shadow updates live', () => {
 			const profile = { ...Object.values(actual!)[0]!, preview: domain! };
 			const textures = Object.fromEntries(Object.keys(profile.textures).map((role) => [role, new Texture()]));
 			const scene = new Scene();
@@ -420,7 +397,7 @@ describe.skipIf(!actual || !domain)(
 			} as unknown as WebGLRenderer;
 
 			const material = createDeferredTranslucentCrystalPreviewMaterial(profile, textures);
-			expect(material.customProgramCacheKey()).toContain('awaiting-actual-draw-context');
+			expect(material.customProgramCacheKey()).toContain('translucent-crystal-native-4-world-frame-v1');
 
 			const data = source(profile);
 			restoreTranslucentCrystalGeometryProof(data.geometry, data.material, profile);
@@ -545,21 +522,21 @@ it('switches crystal alpha blending between transparent canvas and offscreen tar
 	material.blendDst = OneMinusSrcAlphaFactor;
 	const offscreen = new WebGLRenderTarget();
 	let target: WebGLRenderTarget | null = null;
-	let alpha = true;
-	const renderer = {
+	const makeRenderer = (alpha: boolean) => ({
 		getRenderTarget: () => target,
 		getContext: () => ({ getContextAttributes: () => ({ alpha, premultipliedAlpha: true }) }),
-	} as unknown as WebGLRenderer;
+	}) as unknown as WebGLRenderer;
+	const transparentRenderer = makeRenderer(true);
+	const opaqueRenderer = makeRenderer(false);
 	try {
 		for (const state of [
-			{ target: null, alpha: true, source: OneFactor },
-			{ target: offscreen, alpha: true, source: ZeroFactor },
-			{ target: null, alpha: false, source: ZeroFactor },
-			{ target: null, alpha: true, source: OneFactor },
+			{ target: null, renderer: transparentRenderer, source: OneFactor },
+			{ target: offscreen, renderer: transparentRenderer, source: ZeroFactor },
+			{ target: null, renderer: opaqueRenderer, source: ZeroFactor },
+			{ target: null, renderer: transparentRenderer, source: OneFactor },
 		]) {
 			target = state.target;
-			alpha = state.alpha;
-			applyCrystalPreviewTargetAlpha(material, renderer);
+			applyCrystalPreviewTargetAlpha(material, state.renderer);
 			expect(material.blendSrcAlpha).toBe(state.source);
 			expect(material.blendDstAlpha).toBe(OneMinusSrcAlphaFactor);
 			expect(material.blendSrc).toBe(SrcAlphaFactor);

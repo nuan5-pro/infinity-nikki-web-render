@@ -1,6 +1,6 @@
 import {
 	ClampToEdgeWrapping, Float32BufferAttribute, FrontSide, LinearFilter,
-	LinearMipmapLinearFilter, MeshPhysicalMaterial, MirroredRepeatWrapping,
+	LinearMipmapLinearFilter, MeshStandardMaterial, MirroredRepeatWrapping,
 	NearestFilter, NoColorSpace, RepeatWrapping, SRGBColorSpace, Vector3, Vector4,
 	type BufferGeometry, type Matrix4, type Texture,
 } from 'three';
@@ -99,13 +99,13 @@ mat3 sgFrame(vec3 n) {
   vec3 t=cross(dy,n)*ux.x+cross(n,dx)*uy.x,b=cross(dy,n)*ux.y+cross(n,dx)*uy.y;
   float scale=max(dot(t,t),dot(b,b));
   if(scale<1.e-12) { t=normalize(cross(abs(n.z)<.9?vec3(0,0,1):vec3(0,1,0),n));return mat3(t,cross(n,t),n); }
-  return mat3(t*inversesqrt(scale),b*inversesqrt(scale),n);
+  return mat3(-t*inversesqrt(scale),-b*inversesqrt(scale),n);
 }
 vec3 sgCube(vec3 direction) {
   vec3 d=normalize(direction);vec2 uv=vec2(fract(atan(-d.x,-d.z)/6.28318530718),1.0-acos(clamp(d.y,-1.0,1.0))/3.14159265359);
   return texture2D(sgS,uv).rgb*sgCubeScale;
 }
-vec3 sgView() {return isOrthographic?furnitureNativeWorld(-vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2])):normalize(furnitureNativeWorld(cameraPosition)-vSGWorld);}
+vec3 sgView() {return isOrthographic?furnitureNativeWorld(vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2])):normalize(furnitureNativeWorld(cameraPosition)-vSGWorld);}
 vec2 sgSelect(vec4 weights) {return vSGUV.xy*weights.x+vSGUV.zw*weights.y+vSGUV23.xy*weights.z+vSGUV23.zw*weights.w;}
 vec3 sgHue(vec3 color,float radians) {
   vec3 axis=vec3(.57735026919);float along=dot(axis,color);vec3 perpendicular=color-along*axis;
@@ -125,7 +125,8 @@ void sgEvaluate() {
   vec3 refNormal=normalize(frame*mix(raw,vec3(0,0,1),sg[9].w));
   vec3 ray=-normalize(view+refNormal*sg[10].x);
   ray=mix(ray,-sgNormal,(sgPow(edge,sg[10].y)*sg[10].z+sg[10].w)*sg[11].x);
-  vec3 farIntersection=max((sg[11].yzw-relative)/ray,(sg[12].xyz-relative)/ray);
+  vec3 safeRay=mix(max(ray,vec3(1e-5)),min(ray,vec3(-1e-5)),lessThan(ray,vec3(0.0)));
+  vec3 farIntersection=max((sg[11].yzw-relative)/safeRay,(sg[12].xyz-relative)/safeRay);
   float distance=min(farIntersection.x,min(farIntersection.y,farIntersection.z));
   vec3 transmitted=clamp(sgCube(relative+ray*distance)-min(sgPow(edge,sg[13].y),1.0)*sg[13].x,0.0,1.0)*sg[14].rgb;
   vec3 dirt=texture2D(sgD1,vSGUV.xy*sg[14].w).rgb*sg[15].rgb;
@@ -169,7 +170,7 @@ void sgEvaluate() {
 export function createStaticGlassMaterial(
 	p: FurnitureStaticGlass, sources: Partial<Record<string, Texture | null>>, core: string,
 	runtime: StaticGlassRuntime = {},
-): MeshPhysicalMaterial {
+): MeshStandardMaterial {
 	const textures: Texture[] = [];
 	const uniforms: Record<string, { value: unknown }> = {
 		sg: { value: p.uniforms.map((r) => new Vector4(...r)) },
@@ -178,10 +179,34 @@ export function createStaticGlassMaterial(
 		sgLightColor: { value: runtime.lightColor ?? new Vector3(1, 1, 1) }, sgTime: { value: runtime.clock?.() ?? 0 },
 	};
 	const wrap = (v: string) => v === 'TA_Wrap' ? RepeatWrapping : v === 'TA_Clamp' ? ClampToEdgeWrapping : MirroredRepeatWrapping;
-	let samplers = '';
+	const samplerMap = new Map<string, { role: string; texture: Texture }>();
+	const samplerRoles: string[] = [];
+	const samplerAliases: string[] = [];
+	const samplerAliasPairs: string[] = [];
 	for (const [role, t] of Object.entries(p.textures)) {
 		const source = sources[role];
 		if (!source?.isTexture) throw new Error(`[StaticGlass] missing ${role}: ${t.parameter}`);
+		const key = JSON.stringify([
+			source.source.uuid,
+			source.type,
+			source.format,
+			source.internalFormat,
+			source.premultiplyAlpha,
+			source.unpackAlignment,
+			source.anisotropy,
+			t.sRGB,
+			t.cube ? 'TA_Wrap' : t.addressX,
+			t.cube ? 'TA_Clamp' : t.addressY,
+			t.mipmaps,
+			t.nearest,
+		]);
+		const shared = samplerMap.get(key);
+		if (shared) {
+			uniforms[`sg${role}`] = { value: shared.texture };
+			samplerAliases.push(`#define sg${role} sg${shared.role}`);
+			samplerAliasPairs.push(`${role}=${shared.role}`);
+			continue;
+		}
 		const texture = source.clone();
 		texture.colorSpace = t.sRGB ? SRGBColorSpace : NoColorSpace;
 		texture.wrapS = t.cube ? RepeatWrapping : wrap(t.addressX);
@@ -191,10 +216,14 @@ export function createStaticGlassMaterial(
 		texture.minFilter = t.nearest ? NearestFilter : t.mipmaps ? LinearMipmapLinearFilter : LinearFilter;
 		texture.flipY = false; texture.needsUpdate = true;
 		textures.push(texture); uniforms[`sg${role}`] = { value: texture };
-		samplers += `uniform sampler2D sg${role};\n`;
+		samplerMap.set(key, { role, texture });
+		samplerRoles.push(`sg${role}`);
 	}
-	const material = new MeshPhysicalMaterial({ side: FrontSide, roughness: 1, metalness: 1 });
+	const samplers = `uniform sampler2D ${samplerRoles.join(',')};\n${samplerAliases.join('\n')}\n`;
+	const samplerLayoutKey = samplerAliasPairs.join(',');
+	const material = new MeshStandardMaterial({ side: FrontSide, roughness: 1, metalness: 1 });
 	material.userData[p.family === 'ice-static' ? 'iceStatic' : 'stainedGlassStatic'] = p;
+	const validatedGeometries = new WeakSet<BufferGeometry>();
 	material.onBeforeRender = (renderer, scene, _camera, geometry) => {
 		const context = getEditorMaterialPreviewContext(renderer, scene);
 		const lighting = context.lighting();
@@ -205,22 +234,22 @@ export function createStaticGlassMaterial(
 		else direction.set(lighting.primaryDirection[0], -lighting.primaryDirection[1], lighting.primaryDirection[2]);
 		if (runtime.lightColor) color.copy(runtime.lightColor);
 		else color.fromArray(lighting.primaryColor);
-		if (!geometry.hasAttribute(STATIC_GLASS_PIVOT_ATTRIBUTE) || !geometry.hasAttribute(STATIC_GLASS_VERTEX_R_ATTRIBUTE) ||
-			!p.requiredUV.every((uv) => geometry.hasAttribute(uv ? `uv${uv}` : 'uv'))) throw new Error('[StaticGlass] missing source pivot/vertex colour/UV');
+		if (!validatedGeometries.has(geometry)) {
+			if (!geometry.hasAttribute(STATIC_GLASS_PIVOT_ATTRIBUTE) || !geometry.hasAttribute(STATIC_GLASS_VERTEX_R_ATTRIBUTE) ||
+				!p.requiredUV.every((uv) => geometry.hasAttribute(uv ? `uv${uv}` : 'uv'))) throw new Error('[StaticGlass] missing source pivot/vertex colour/UV');
+			validatedGeometries.add(geometry);
+		}
 	};
+	const uvAttrs = [1, 2, 3]
+		.filter((ch) => p.requiredUV.includes(ch))
+		.map((ch) => `#ifndef USE_UV${ch}\nattribute vec2 uv${ch};\n#endif`)
+		.join('\n');
+	const uvExpr = (ch: number) => p.requiredUV.includes(ch) ? (ch === 0 ? 'uv' : `uv${ch}`) : 'vec2(0.0)';
 	material.onBeforeCompile = (shader) => {
 		Object.assign(shader.uniforms, uniforms);
 		shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>
 attribute vec3 staticGlassPivot;attribute float staticGlassVertexR;
-#ifndef USE_UV1
-attribute vec2 uv1;
-#endif
-#ifndef USE_UV2
-attribute vec2 uv2;
-#endif
-#ifndef USE_UV3
-attribute vec2 uv3;
-#endif
+${uvAttrs}
 varying vec3 vSGWorld,vSGNormal,vSGPivot;varying vec4 vSGUV,vSGUV23;varying float vSGRed;
 ${nativeWorldFrameGLSL}`).replace('#include <project_vertex>', `#include <project_vertex>
 mat4 sgWorld=modelMatrix;
@@ -231,9 +260,9 @@ sgWorld=sgWorld*instanceMatrix;
 sgWorld=sgWorld*batchingMatrix;
 #endif
 vSGWorld=furnitureNativeWorld((sgWorld*vec4(transformed,1.0)).xyz);
-vSGNormal=furnitureNativeWorld(normalize(mat3(sgWorld)*objectNormal));
+vSGNormal=furnitureNativeWorld(normalize(transpose(inverse(mat3(sgWorld)))*objectNormal));
 vSGPivot=furnitureNativeWorld((sgWorld*vec4(staticGlassPivot,1.0)).xyz);
-vSGUV=vec4(uv,uv1);vSGUV23=vec4(uv2,uv3);vSGRed=staticGlassVertexR;`);
+vSGUV=vec4(${uvExpr(0)},${uvExpr(1)});vSGUV23=vec4(${uvExpr(2)},${uvExpr(3)});vSGRed=staticGlassVertexR;`);
 		shader.fragmentShader = shader.fragmentShader
 			.replace('#include <common>', `#include <common>\nuniform vec4 sg[${p.uniforms.length}];\n${samplers}${declarations}${core}`)
 			.replace('#include <map_fragment>', 'sgEvaluate();diffuseColor=vec4(sgBase,1.0);')
@@ -244,12 +273,12 @@ vSGUV=vec4(uv,uv1);vSGUV23=vec4(uv2,uv3);vSGRed=staticGlassVertexR;`);
 			.replace('#include <aomap_fragment>', 'reflectedLight.indirectDiffuse*=sgAO;')
 			.replace('#include <lights_physical_fragment>', nativeSpecular('sgSpecular'));
 	};
-	material.customProgramCacheKey = () => `${p.family}:native-static-core-1`;
+	material.customProgramCacheKey = () => `${p.family}:native-static-core-2:${p.requiredUV.join(',')}:${samplerLayoutKey}`;
 	material.addEventListener('dispose', () => textures.forEach((texture) => texture.dispose()));
 	return material;
 }
 
-export function createIceStaticMaterial(p: FurnitureStaticGlass, textures: Partial<Record<string, Texture | null>>, runtime?: StaticGlassRuntime): MeshPhysicalMaterial {
+export function createIceStaticMaterial(p: FurnitureStaticGlass, textures: Partial<Record<string, Texture | null>>, runtime?: StaticGlassRuntime): MeshStandardMaterial {
 	if (!readFurnitureIceStatic(p)) throw new Error('[IceStatic] captured native profile required');
 	return createStaticGlassMaterial(p, textures, iceCore, runtime);
 }

@@ -869,7 +869,7 @@ float roughnessFactor = clamp(foliageFront + ${home ? 'clamp(foliageSign, 0.0, 1
 					`vec2 foliageNormalRG = texture2D(normalMap, vFoliageUv).rg * 2.0 - 1.0;
 ${nativeNormal ? 'foliageNormalRG.y = -foliageNormalRG.y; // Native RG -> glTF TBN after resource transfer, exactly once.' : ''}
 vec3 foliageNormal = vec3(foliageNormalRG, sqrt(max(1.0 - dot(foliageNormalRG, foliageNormalRG), 0.0)));
-vec3 mapN = mix(foliageNormal * faceDirection, vec3(0.0, 0.0, 1.0), foliageNormalFlatness);`,
+vec3 mapN = mix(foliageNormal, vec3(0.0, 0.0, 1.0), foliageNormalFlatness) * faceDirection;`,
 				) + `
 #if !defined(USE_NORMALMAP_TANGENTSPACE) && !defined(USE_NORMALMAP_OBJECTSPACE)
 // Canopy orientation survives quality modes that disable the normal-map branch.

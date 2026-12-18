@@ -7,6 +7,7 @@ import {
 	type Texture,
 } from 'three';
 import type { FurnitureSurface } from './surfaceShader.js';
+import { readTextureInputs } from '../textureInputs.js';
 
 /** Native X/Z axes through the component transform and the final geometry frame.
  * Unit conversion and root translation do not belong to ObjectScale. */
@@ -44,6 +45,7 @@ export function applyHomeSurfaceFeatures(material: MeshStandardMaterial, surface
 	const compile = material.onBeforeCompile;
 	const cache = material.customProgramCacheKey.bind(material);
 	const key = cache();
+	const nativeDetail = readTextureInputs(material.userData)?.N1?.normalEncoding === 'native-rg';
 	material.onBeforeCompile = (shader, renderer) => {
 		compile.call(material, shader, renderer);
 		shader.vertexShader = shader.vertexShader
@@ -117,7 +119,7 @@ uniform vec4 homeFuzzColor, homeFuzzControls;`,
 				'mapN.xy *= normalScale;',
 				`
 vec2 homeDetailRG = texture2D(homeDetail,vHomeDetailUV).rg*2.0-1.0;
-vec3 homeDetailN = vec3(homeDetailRG,sqrt(max(1.0-dot(homeDetailRG,homeDetailRG),0.0)));
+${nativeDetail ? 'homeDetailRG.y = -homeDetailRG.y;\n' : ''}vec3 homeDetailN = vec3(homeDetailRG,sqrt(max(1.0-dot(homeDetailRG,homeDetailRG),0.0)));
 homeDetailN = mix(vec3(0.0,0.0,1.0),homeDetailN,homeDetailIntensity);
 mapN = vec3(mapN.xy+homeDetailN.xy,mapN.z*homeDetailN.z);
 mapN.xy *= normalScale;`,
@@ -151,6 +153,6 @@ PhysicalMaterial material;`,
 			);
 		}
 	};
-	material.customProgramCacheKey = () => `${key}_home_v2_${!!wall}_${!!normal}_${!!fuzz}`;
+	material.customProgramCacheKey = () => `${key}_home_v2_${!!wall}_${!!normal}_${!!fuzz}${nativeDetail ? '_native_rg' : ''}`;
 	material.needsUpdate = true;
 }

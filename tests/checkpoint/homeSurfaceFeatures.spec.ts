@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { Euler, Matrix4, MeshStandardMaterial, Quaternion, ShaderLib, Vector3 } from 'three';
+import { Euler, Matrix4, MeshStandardMaterial, Quaternion, ShaderLib, Texture, Vector3 } from 'three';
 import {
 	applyHomeSurfaceFeatures,
 	homeWallBasis,
 } from '../../src/materials/surface/homeSurfaceFeatures.js';
+import {
+	applySurfaceExtraShader,
+	type FurnitureSurfaceExtra,
+} from '../../src/materials/surface/surfaceExtraShader.js';
 import {
 	applySurfaceShader,
 	type FurnitureSurface,
@@ -81,5 +85,46 @@ describe('HomeWallUV primitive transform inputs', () => {
 		expect(shader.vertexShader).not.toContain('vec2(uv3.x');
 		expect(material.customProgramCacheKey()).toContain('_home_v2_');
 		material.dispose();
+	});
+
+	it('only declares active secondary UV attributes in surfaceExtraShader', () => {
+		const tex = new Texture();
+		const desc = (key: string, normalEncoding?: 'gltf' | 'native-rg') => ({
+			key,
+			path: `/Game/${key}`,
+			sRGB: key === 'D',
+			mipmaps: true,
+			...(normalEncoding ? { normalEncoding } : {}),
+		});
+		const extra: FurnitureSurfaceExtra = {
+			core: { ...surface, family: 'opaque-standard', tintUvBlend: 0, homeUv: undefined },
+			textures: {
+				D: desc('D'),
+				N: desc('N', 'gltf'),
+				O: desc('O'),
+				N1: desc('N1', 'native-rg'),
+			},
+			detail: {
+				key: 'N1',
+				uvWeights: [1, 0, 0, 0],
+				uvScale: [2, 2],
+				intensity: 1,
+			},
+		};
+		const material = new MeshStandardMaterial({ map: tex, normalMap: tex });
+		applySurfaceExtraShader(material, extra, tex, null, tex, null, null);
+		const shader = {
+			vertexShader: ShaderLib.standard.vertexShader,
+			fragmentShader: ShaderLib.standard.fragmentShader,
+			uniforms: {},
+		};
+		material.onBeforeCompile(shader, {} as never);
+		expect(shader.vertexShader).not.toContain('attribute vec2 uv1');
+		expect(shader.vertexShader).not.toContain('attribute vec2 uv2');
+		expect(shader.vertexShader).not.toContain('attribute vec2 uv3');
+		expect(shader.vertexShader).not.toContain('uv2');
+		expect(material.customProgramCacheKey()).toContain('_uv0');
+		material.dispose();
+		tex.dispose();
 	});
 });

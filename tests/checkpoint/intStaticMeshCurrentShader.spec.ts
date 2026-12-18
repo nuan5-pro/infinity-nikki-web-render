@@ -115,7 +115,45 @@ describe('IntStatic current sampler binding', () => {
 		expect(shader.fragmentShader).toContain('#define IS_COUNT 12');
 		expect(shader.fragmentShader.match(/uniform sampler2D ([^;]+);/)![1]!.split(',')).toHaveLength(6);
 		expect(shader.fragmentShader).toContain('mix(isMaterial[10].x,isMaterial[9].w,attr.r)');
+		expect(shader.fragmentShader).toContain('float facing=(gl_FrontFacing?1.0:-1.0)*isFrontParity*isCullingSign*vISInstanceSign;');
+		expect(shader.fragmentShader).not.toContain('*isPrimitiveSign');
 		expect(material.customProgramCacheKey()).toContain(':coating:');
 		material.dispose();
+	});
+	it('fails fast when more than 13 distinct fragment samplers are bound', () => {
+		const profile: FurnitureIntStaticMeshCurrent = {
+			version: 1,
+			family: 'int-static-mesh-current',
+			variant: 'pattern-layer-glint',
+			uniforms: Array.from({ length: 34 }, () => [0, 0, 0, 0]),
+			collection: {
+				ready: 0,
+				limitedDirection: [0, 0, 1],
+				sunColor: [1, 1, 1],
+				swapLightFactor: 1,
+				globalFactor: 1,
+				glintMode: 0,
+			},
+			requiredUV: [0, 1, 2, 3],
+			twoSided: true,
+			textures: Object.fromEntries(
+				roles.map((role) => [
+					role,
+					{
+						parameter: role,
+						sRGB: false,
+						rgbScale: 1,
+						addressX: 'TA_Wrap',
+						addressY: 'TA_Wrap',
+						mipmaps: true,
+						nearest: false,
+						cube: role === 'S',
+					},
+				]),
+			),
+		};
+		const sources = Object.fromEntries(roles.map((role) => [role, new Texture()]));
+		expect(() => createIntStaticMeshCurrentMaterial(profile, sources, undefined, () => {})).toThrow(/requires 14 distinct fragment samplers/);
+		Object.values(sources).forEach((texture) => texture.dispose());
 	});
 });

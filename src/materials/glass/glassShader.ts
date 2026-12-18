@@ -64,8 +64,7 @@ export interface FurnitureGlass {
 		| 'lit-reflection-preview'
 		| 'stained-preview'
 		| 'closed-liquid'
-		| 'stained-home-opaque'
-		| 'stained-window-preview';
+		| 'stained-home-opaque';
 	color: [number, number, number];
 	opacity: number;
 	roughnessScale: number;
@@ -96,18 +95,7 @@ export function readFurnitureGlass(value: unknown): FurnitureGlass | null {
 	switch (glass.family) {
 	case 'glass-lowcost':
 	case 'glass-lowcost-pattern':
-		if (
-			glass.colorMode !== 'scene' &&
-				glass.colorMode !== 'albedo' &&
-				!(glass.family === 'glass-lowcost' && glass.colorMode === 'stained-window-preview')
-		) return null;
-		if (
-			glass.colorMode === 'stained-window-preview' &&
-				(typeof glass.baseBlend !== 'number' ||
-					!Number.isFinite(glass.baseBlend) ||
-					glass.baseBlend <= 0 ||
-					glass.baseBlend > 1)
-		) return null;
+		if (glass.colorMode !== 'scene' && glass.colorMode !== 'albedo') return null;
 
 		break;
 	case 'glass-translucency':
@@ -222,19 +210,31 @@ export function readFurnitureGlass(value: unknown): FurnitureGlass | null {
 	return value as FurnitureGlass;
 }
 
-/** One-pass colour cores: no screen refraction, cube-reflection sample or OIT.
- * Lowcost alpha uses ORM.G; GlassTranslucency uses ORM.R/F0/F90;
- * stained translucent uses its captured OpacityRange Fresnel power.
- * None uses albedo alpha, Tint.A, ORM.A or a scalar guessed from its name.
- * Fresnel uses the authored surface normal here, omitting its normal-map perturbation.
- * Opaque Home keeps its separate projected/UV0 RGB and HDR emission, never PNG coverage.
- */
-export function createGlassMaterial(glass: FurnitureGlass, diffuse: Texture | null, orm: Texture | null): MeshBasicMaterial {
-	const opaqueHome = glass.colorMode === 'stained-home-opaque';
-	const transmitsScene = glass.colorMode === 'scene' && glass.baseBlend < 1;
-	if (opaqueHome && (!diffuse || !orm || !glass.stainedHome)) throw new Error(
-		'[ModelManager][Glass] opaque stained Home requires its two captured colour textures and UV core',
+export function isOpaqueEquivalentGlass(glass: FurnitureGlass): boolean {
+	if (glass.colorMode === 'stained-home-opaque') return true;
+
+	return (
+		glass.colorMode === 'scene' &&
+		glass.baseBlend >= 1 &&
+		glass.opacity >= 0.5 &&
+		glass.roughnessOpacity >= 0
 	);
+}
+
+/** Single-pass translucent glass core without screen-space refraction or OIT. */
+export function createGlassMaterial(
+	glass: FurnitureGlass,
+	diffuse: Texture | null,
+	orm: Texture | null,
+): MeshBasicMaterial {
+	const opaqueHome = glass.colorMode === 'stained-home-opaque';
+	const writesDepth = isOpaqueEquivalentGlass(glass);
+	const transmitsScene = glass.colorMode === 'scene' && glass.baseBlend < 1;
+	if (opaqueHome && (!diffuse || !orm || !glass.stainedHome)) {
+		throw new Error(
+			'[ModelManager][Glass] opaque stained Home requires its two captured colour textures and UV core',
+		);
+	}
 
 	const ownedTextures: Texture[] = [];
 
@@ -256,12 +256,9 @@ export function createGlassMaterial(glass: FurnitureGlass, diffuse: Texture | nu
 	const material = new MeshBasicMaterial({
 		map: diffuseMap,
 		transparent: !opaqueHome,
-		opacity:
-			glass.colorMode === 'stained-window-preview'
-				? glass.baseBlend
-				: Math.max(0, Math.min(1, glass.opacity)),
-		depthWrite: opaqueHome,
-		forceSinglePass: true,
+		opacity: Math.max(0, Math.min(1, glass.opacity)),
+		depthWrite: writesDepth,
+		forceSinglePass: opaqueHome,
 		premultipliedAlpha: transmitsScene,
 	});
 	material.color.setRGB(...glass.color);
@@ -302,8 +299,11 @@ export function createGlassMaterial(glass: FurnitureGlass, diffuse: Texture | nu
 		shader.uniforms.glassDirtColor = { value: new Vector3(...glass.dirtColor) };
 		shader.uniforms.glassDirtIntensity = { value: glass.dirtIntensity };
 
+		const attenuatesReflection = glass.opacity > 0 && glass.roughnessOpacity < 0;
 		let fresnel = 'min(1.0, 0.04 + 0.96 * pow(max(abs(1.0 - glassFacing), 0.0001), glassFresnelPower))';
-		let alpha = 'glassOpacity + glassRoughness * glassRoughnessOpacity + glassFresnel * glassReflectionOpacity';
+		let alpha = attenuatesReflection
+			? 'glassOpacity + glassFresnel * max(glassReflectionOpacity + glassRoughness * glassRoughnessOpacity, 0.0) + glassRoughness * min(glassRoughnessFresnelIntensity, 0.35)'
+			: 'glassOpacity + glassRoughness * glassRoughnessOpacity + glassFresnel * glassReflectionOpacity';
 		let color = `vec3 glassQ = glassBaseBlend * diffuseColor.rgb;
 ${
 	glass.colorMode === 'albedo'
@@ -322,25 +322,10 @@ float glassAlbedoAlpha = 1.0;
 glassColor = clamp(glassColor + glassAlbedoAlpha * glassEmissive, 0.0, 1.0);
 glassColor += glassRoughness * glassRoughnessFresnelIntensity * (glassColor + vec3(glassFresnel));`;
 		switch (glass.colorMode) {
-		case 'stained-window-preview':
-			// Static stained-glass filter density comes from the source's authored
-			// Opacity Offset/BaseBlend, not its signed screen-composition Opacity
-			// or Albedo alpha. Treat both sides consistently without refraction.
-			fresnel = 'pow(max(1.0 - abs(glassDot), 0.0), glassFresnelPower)';
-			alpha = 'glassBaseBlend + (1.0 - glassBaseBlend) * glassFresnel';
-			color = `vec3 glassColor = diffuseColor.rgb;
-#ifdef USE_MAP
-glassColor += sampledDiffuseColor.a * glassEmissive;
-#else
-glassColor += glassEmissive;
-#endif`;
-			break;
 		case 'lit-preview':
 		case 'lit-reflection-preview':
 			fresnel = '0.04232 + 0.95768 * pow(max(1.0 - abs(glassDot), 0.0), 5.0)';
 			alpha = 'mix(mix(glassOpacityRange.x, glassOpacityRange.y, glassPacked.r) * glassOpacityFresnel.x, glassOpacityFresnel.y, glassFresnel)';
-			// The source's lighting, reflection and Lightmap-driven emission are omitted,
-			// not replaced by a guessed grey light or multiplied into material alpha.
 			color = `vec3 glassColor = clamp(mix(diffuseColor.rgb, glassDirtColor,
   clamp(glassPacked.r + glassDirtIntensity - 1.0, 0.0, 1.0)), 0.0, 1.0);
 ${
@@ -353,7 +338,6 @@ ${
 		case 'stained-preview':
 			fresnel = 'pow(max(abs(1.0 - glassFacing), 0.0001), glassFresnelPower)';
 			alpha = 'mix(glassOpacityRange.x, glassOpacityRange.y, glassFresnel)';
-			// View-projected colour, glint and contact-depth effects are unavailable.
 			color = 'vec3 glassColor = diffuseColor.rgb;';
 			break;
 		case 'stained-home-opaque': {
@@ -362,14 +346,12 @@ ${
 			shader.uniforms.stainedHomeBaseLerp = { value: home.baseLerp };
 			fresnel = '0.0';
 			alpha = '1.0';
-			// 4a1ef808 L96-121: reflected-view projection in the camera-up frame.
-			// Native Albedo's RGB is both colour and the channel-wise blend weight.
-			// Retain HDR emission until the existing output/tone-mapping chunks.
+			// Reflected-view projection in the camera-up frame; Albedo RGB acts as both colour and blend weight.
 			color = `vec3 stainedRight = cross(glassView, vec3(0.0, 1.0, 0.0));
 float stainedRightLength = length(stainedRight);
 stainedRight = stainedRightLength > 0.000001 ? stainedRight / stainedRightLength : vec3(1.0, 0.0, 0.0);
 vec3 stainedUp = normalize(cross(stainedRight, glassView));
-vec3 stainedReflection = reflect(-glassView, normalize(vGlassNormal));
+vec3 stainedReflection = reflect(-glassView, glassNormal);
 vec2 stainedUV = vec2(dot(stainedReflection, stainedRight), -dot(stainedReflection, stainedUp));
 stainedUV = stainedUV * (0.5 * stainedHomeUVScale.x) + vec2(0.5);
 vec3 stainedAlbedo = texture2D(map, stainedUV).rgb;
@@ -388,9 +370,7 @@ vec3 glassColor = clamp(stainedBody, 0.0, 1.0) + max(stainedAlbedo * glassEmissi
 			shader.uniforms.bottleCoordinatesReady = bottleCoordinatesReady;
 			fresnel = '0.0';
 			alpha = 'clamp(bottleDepth * 11.0 - 5.0, 0.0, 1.0) * glassOpacity';
-			// Actual native body mask and front/surface tint split. The source
-			// wave is frozen at time zero, not a guessed opacity or liquid level.
-			// Planar ray-intersection UV and source depth are explicitly omitted.
+			// Static closed-container liquid level and front/surface tint split (wave frozen at t=0).
 			color = `if (!bottleCoordinatesReady) discard;
 float bottleWaveOffset = (sin(vBottlePosition.x * bottleWave.y * 6.283185) +
   sin(vBottlePosition.y * bottleWave.y * 6.283185)) * bottleWave.x;
@@ -481,7 +461,8 @@ uniform bool bottleCoordinatesReady;`
 				'#include <alphamap_fragment>',
 				`
 vec3 glassView = isOrthographic ? vec3(0.0, 0.0, 1.0) : normalize(vGlassView);
-float glassDot = dot(normalize(vGlassNormal), glassView);
+vec3 glassNormal = normalize(vGlassNormal) * (gl_FrontFacing ? 1.0 : -1.0);
+float glassDot = dot(glassNormal, glassView);
 float glassFacing = max(glassDot, 0.0);
 float glassFresnel = ${fresnel};
 vec4 glassPacked = ${packedMap && !opaqueHome ? 'texture2D(glassOrmMap, vGlassUv)' : 'vec4(1.0, 0.0, 0.0, 0.0)'};
@@ -508,6 +489,11 @@ gl_FragColor.a *= 1.0 - glassTransmission;`,
 			);
 		}
 	};
-	material.customProgramCacheKey = () => `furniture_glass_v6_${glass.colorMode}_${!!packedMap}_${!!glass.diffuseBC5}_${transmitsScene}`;
+	const attenuatesReflection =
+		(glass.colorMode === 'scene' || glass.colorMode === 'albedo') &&
+		glass.opacity > 0 &&
+		glass.roughnessOpacity < 0;
+	material.customProgramCacheKey = () =>
+		`furniture_glass_v7_${glass.colorMode}_${!!packedMap}_${!!glass.diffuseBC5}_${transmitsScene}_${attenuatesReflection}`;
 	return material;
 }

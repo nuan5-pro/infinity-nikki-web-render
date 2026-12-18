@@ -1,4 +1,4 @@
-import { DoubleSide, MeshPhysicalMaterial, type Texture } from 'three';
+import { type BufferGeometry, type MeshStandardMaterial, type Texture } from 'three';
 import { getEditorMaterialPreviewContext } from '../jewel/characterJewelPreview.js';
 import { ANIMAL_MASKED_CURRENT_ATTRIBUTES } from './animalMaskedCurrentGeometry.js';
 import {
@@ -6,72 +6,54 @@ import {
 	type AnimalMaskedCurrentRuntime,
 	type FurnitureAnimalMaskedCurrent,
 } from './animalMaskedCurrentShader.js';
-import { registerMaterialFinalizer } from '../../runtime/materialPreparation.js';
 import { applyEnvironmentLighting } from '../../runtime/environmentLighting.js';
+
+const validatedGeometries = new WeakSet<BufferGeometry>();
 
 export function createDeferredAnimalMaskedCurrentMaterial(
 	profile: FurnitureAnimalMaskedCurrent,
 	sources: Partial<Record<string, Texture | null>>,
-): MeshPhysicalMaterial {
-	const deferred = new MeshPhysicalMaterial({ side: DoubleSide, alphaTest: 0.3333 });
-	deferred.userData.animalMaskedCurrent = profile;
+): MeshStandardMaterial {
+	const primaryDirection = [0, 0, 1];
+	const primaryColor = [1, 1, 1];
+	const sunDirection = [...profile.collection.dirLightVectorLimited];
 
 	const runtime: AnimalMaskedCurrentRuntime = {
-		primaryDirection: [NaN, NaN, NaN],
-		primaryColor: [NaN, NaN, NaN],
-		sunDirection: [NaN, NaN, NaN],
-		swapLightFactor: NaN,
-		cameraSign: NaN,
+		primaryDirection,
+		primaryColor,
+		sunDirection,
+		swapLightFactor: 1,
+		cameraSign: 1,
 	};
 
-	let current: MeshPhysicalMaterial | undefined;
-
-	const update: MeshPhysicalMaterial['onBeforeRender'] = (renderer, scene, camera, geometry) => {
+	const update: MeshStandardMaterial['onBeforeRender'] = (renderer, scene, camera, geometry) => {
 		const context = getEditorMaterialPreviewContext(renderer, scene);
-		const count = geometry.getAttribute('position')?.count;
-		if (
-			!geometry.userData.animalMaskedCurrentNativeFrame ||
-			!count ||
-			ANIMAL_MASKED_CURRENT_ATTRIBUTES.some((name) => geometry.getAttribute(name)?.count !== count)
-		) throw new Error('[AnimalMasked] current native source frame lost');
+		if (!validatedGeometries.has(geometry)) {
+			const count = geometry.getAttribute('position')?.count;
+			if (
+				!geometry.userData.animalMaskedCurrentNativeFrame ||
+				!count ||
+				ANIMAL_MASKED_CURRENT_ATTRIBUTES.some((name) => geometry.getAttribute(name)?.count !== count)
+			) throw new Error('[AnimalMasked] current native source frame lost');
+			validatedGeometries.add(geometry);
+		}
 
 		const view = context.lighting();
-		const native = (v: readonly number[]) => [v[0]!, -v[1]!, v[2]!];
-		runtime.primaryDirection = native(view.primaryDirection);
-		runtime.primaryColor = view.primaryColor;
-		runtime.sunDirection = native(view.tod.sunDirectionWorld);
+		primaryDirection[0] = view.primaryDirection[0];
+		primaryDirection[1] = -view.primaryDirection[1];
+		primaryDirection[2] = view.primaryDirection[2];
+		primaryColor[0] = view.primaryColor[0];
+		primaryColor[1] = view.primaryColor[1];
+		primaryColor[2] = view.primaryColor[2];
+		sunDirection[0] = view.tod.sunDirectionWorld[0];
+		sunDirection[1] = -view.tod.sunDirectionWorld[1];
+		sunDirection[2] = view.tod.sunDirectionWorld[2];
 		runtime.swapLightFactor = view.tod.swapLightFactor;
-		runtime.cameraSign = Math.sign(camera.matrixWorld.determinant());
-		current?.userData.animalMaskedCurrentRefresh();
+		runtime.cameraSign = Math.sign(camera.matrixWorld.determinant()) || 1;
+		refresh();
 	};
 
-	const finalize: MeshPhysicalMaterial['onBeforeRender'] = (...args) => {
-		if (current) return;
-
-		update(...args);
-		current = applyEnvironmentLighting(createAnimalMaskedCurrentMaterial(profile, sources, runtime, update));
-
-		const data = deferred.userData;
-		const name = deferred.name;
-		const visible = deferred.visible;
-		const toneMapped = deferred.toneMapped;
-		deferred.copy(current);
-		deferred.userData = { ...data, ...current.userData };
-		deferred.name = name;
-		deferred.visible = visible;
-		deferred.toneMapped = toneMapped;
-		deferred.defines = { ...current.defines };
-		current.userData = deferred.userData;
-		deferred.onBeforeCompile = current.onBeforeCompile;
-		deferred.customProgramCacheKey = current.customProgramCacheKey;
-		deferred.needsUpdate = true;
-	};
-
-	registerMaterialFinalizer(deferred, finalize);
-	deferred.onBeforeRender = (...args) => {
-		finalize(...args);
-		update(...args);
-	};
-	deferred.addEventListener('dispose', () => current?.dispose());
-	return deferred;
+	const material = applyEnvironmentLighting(createAnimalMaskedCurrentMaterial(profile, sources, runtime, update));
+	const refresh = material.userData.animalMaskedCurrentRefresh as () => void;
+	return material;
 }

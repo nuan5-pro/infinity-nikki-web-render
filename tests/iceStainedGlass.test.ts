@@ -89,9 +89,24 @@ describe('native ice and four-layer stained glass', () => {
 		const ai = compile(a).fragmentShader, bi = compile(b).fragmentShader;
 		expect(ai).toContain('transmitted=mix(transmitted,dirt,opacity)');
 		expect(ai).toContain('sgCube(relative+ray*distance)');
+		expect(ai).toContain('mat3(-t*inversesqrt(scale),-b*inversesqrt(scale),n)');
+		expect(compile(a).vertexShader).toContain('transpose(inverse(mat3(sgWorld)))*objectNormal');
 		expect(bi).toContain('color=mix(color,nearLayer.rgb,nearLayer.a)');
 		expect(bi).toContain('color=mix(color,fore.rgb,fore.a)');
 		expect(bi).toContain('sgDecodeNormal(texture2D(sgM,bgUV).rg)');
 		a.dispose(); b.dispose();
+	});
+
+	it('deduplicates identical source textures with matching sampler state', () => {
+		const glass = fixture('stained-glass-static');
+		const shared = new Texture();
+		const sources = Object.fromEntries(Object.keys(glass.textures).map((role) => [role, role === 'D' || role === 'D1' ? shared : new Texture()]));
+		const material = createStainedGlassStaticMaterial(glass, sources);
+		const shader = compile(material);
+		expect(shader.fragmentShader).toContain('#define sgD1 sgD');
+		expect(shader.uniforms.sgD1!.value).toBe(shader.uniforms.sgD!.value);
+		expect(material.customProgramCacheKey()).toContain('D1=D');
+		material.dispose();
+		Object.values(sources).forEach((t) => t.dispose());
 	});
 });

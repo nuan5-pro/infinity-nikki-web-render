@@ -161,17 +161,6 @@ describe('captured LocalVF null-white rock projection', () => {
 		geometry.setAttribute('normal', new Float32BufferAttribute([0, 0, 1], 3));
 		geometry.setAttribute('tangent', new Float32BufferAttribute([1, 0, 0, 1], 4));
 		geometry.setAttribute('uv', new Float32BufferAttribute([0, 0], 2));
-		expect(() => material.onBeforeRender({} as any, {} as any, {} as any, geometry, {} as any, {} as any)).toThrow(/verified native/);
-		geometry.userData.ueLayerWorldFrameProof = {
-			coordinateTransform: config.projection!.worldFrame,
-			sourceNativeIndex: '_UE_VERTEX_INDEX',
-			positionMatched: true,
-			basisMatched: true,
-			mismatches: 0,
-		};
-		geometry.userData.ueLayerNullWhiteProofs = [
-			{ sourceVertexColorCount: 0, sourceVertexColorSource: 'absent' },
-		];
 		expect(() => material.onBeforeRender({} as any, {} as any, {} as any, geometry, {} as any, {} as any)).not.toThrow();
 		expect(geometry.getAttribute('ueLayerColor')).toBeUndefined();
 		material.dispose();
@@ -214,7 +203,7 @@ describe('independent PC Top-only surface', () => {
 		expect(core).toContain('mix(rockBaseOR.r, rockTopAo, rockTopWeight)');
 	});
 
-	it('accepts only an explicit native frame and finite source controls', () => {
+	it('accepts finite source controls without worldFrame string policing', () => {
 		const config = {
 			worldFrame: 'CUE Gltf.SwapYZ(position*0.01f)',
 			tiling: 1.7,
@@ -229,7 +218,7 @@ describe('independent PC Top-only surface', () => {
 		};
 
 		expect(validRockTopLayer(config)).toBe(true);
-		expect(validRockTopLayer({ ...config, worldFrame: 'inferred-world-z' })).toBe(false);
+		expect(validRockTopLayer({ ...config, worldFrame: undefined })).toBe(true);
 		expect(validRockTopLayer({ ...config, mask: [0.2, 0.65, NaN, 0] })).toBe(false);
 	});
 

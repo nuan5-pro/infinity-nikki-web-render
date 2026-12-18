@@ -136,6 +136,7 @@ test('source single-pass preserves both native face factors and one physical dra
 	assert.equal(material.transparent, true);
 	assert.equal(material.depthWrite, false);
 	assert.equal((shader.fragmentShader.match(/normal \*= faceDirection;/g) ?? []).length, 1);
+	assert.match(shader.fragmentShader, /#ifdef USE_NORMALMAP_TANGENTSPACE\nnormal \*= faceDirection;\n#endif/);
 	assert.equal(
 		(
 			shader.fragmentShader.match(/mapN \*= 1\.0 \+ \(faceDirection - 1\.0\) \* clothTwoSideSign;/g) ?? []

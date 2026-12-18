@@ -85,6 +85,7 @@ describe('Liquid volume static source core', () => {
 		material.onBeforeCompile(shader, {} as WebGLRenderer);
 		expect(shader.fragmentShader).toContain('pattern*mask.a*lMain_MGA.a');
 		expect(shader.fragmentShader).toContain('t*dot(t,u)-u*t.z');
+		expect(shader.fragmentShader).not.toContain('tangentNormal.y=-tangentNormal.y');
 		expect(shader.fragmentShader).toContain('alpha+mask.g*alpha*(lMain_SceneColorIntensity-1.0)');
 		expect(shader.fragmentShader).toContain('#include <tonemapping_fragment>');
 		expect(shader.fragmentShader).toContain('#include <colorspace_fragment>');

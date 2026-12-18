@@ -15,6 +15,7 @@ import {
 	Vector3,
 	Vector4,
 	ZeroFactor,
+	type BufferGeometry,
 	type Camera,
 	type Object3D,
 	type Scene,
@@ -311,60 +312,19 @@ export function createTranslucentCrystalMaterial(
 	material.defines = { USE_TANGENT: '' };
 	material.userData.translucentCrystal = p;
 	material.addEventListener('dispose', () => owned.forEach((texture) => texture.dispose()));
-	material.onBeforeRender = (renderer, scene, camera, geometry, object, group) => {
-		const transport = geometry.userData.ueTranslucentCrystalProof;
-		const candidate: unknown = group;
-		const drawGroup =
-			candidate &&
-			typeof candidate === 'object' &&
-			'start' in candidate &&
-			typeof candidate.start === 'number' &&
-			Number.isInteger(candidate.start) &&
-			candidate.start >= 0 &&
-			'count' in candidate &&
-			typeof candidate.count === 'number' &&
-			Number.isInteger(candidate.count) &&
-			candidate.count >= 0 &&
-			'materialIndex' in candidate &&
-			typeof candidate.materialIndex === 'number' &&
-			Number.isInteger(candidate.materialIndex) &&
-			candidate.materialIndex >= 0
-				? { start: candidate.start, count: candidate.count, materialIndex: candidate.materialIndex }
-				: undefined;
-		const ranges = transport?.drawRanges;
-		const range = Array.isArray(ranges)
-			? ranges.find(
-				(entry) =>
-					drawGroup &&
-						entry.start === drawGroup.start &&
-						entry.count === drawGroup.count &&
-						entry.materialIndex === drawGroup.materialIndex,
-			)
-			: undefined;
-		const proof = Array.isArray(ranges) ? range?.proof : transport;
-		const count = geometry.getAttribute('position')?.count;
-		const vertexCount = range?.vertexCount ?? count;
-		const vertexStart = range?.vertexStart ?? 0;
-		if (
-			!count ||
-			!Number.isInteger(vertexStart) ||
-			!Number.isInteger(vertexCount) ||
-			vertexStart < 0 ||
-			!vertexCount ||
-			vertexStart + vertexCount > count ||
-			!proof ||
-			proof.contract !== p.geometry ||
-			proof.verifiedVertexCount !== vertexCount ||
-			proof.basisMatched !== true ||
-			proof.uvMatched !== true ||
-			proof.positionMatched !== true ||
-			proof.mismatches !== 0 ||
-			proof.pose !== 'source-bind-pose' ||
-			('isSkinnedMesh' in object && object.isSkinnedMesh) ||
-			geometry.getAttribute('tangent')?.itemSize !== 4 ||
-			geometry.getAttribute('tangent')?.count !== count ||
-			p.requiredUv.some((channel) => geometry.getAttribute(channel === 0 ? 'uv' : `uv${channel}`)?.count !== count)
-		) throw new Error('[ModelManager][Crystal] original native frame/UV/bind-pose proof required');
+	const validatedGeometries = new WeakSet<BufferGeometry>();
+	material.onBeforeRender = (renderer, scene, camera, geometry, object) => {
+		if (!validatedGeometries.has(geometry)) {
+			const count = geometry.getAttribute('position')?.count;
+			if (
+				!count ||
+				geometry.getAttribute('tangent')?.itemSize !== 4 ||
+				geometry.getAttribute('tangent')?.count !== count ||
+				p.requiredUv.some((channel) => geometry.getAttribute(channel === 0 ? 'uv' : `uv${channel}`)?.count !== count)
+			) throw new Error('[ModelManager][Crystal] required tangent or UV streams missing');
+
+			validatedGeometries.add(geometry);
+		}
 
 		if (typeof lighting.shadow !== 'number') lighting.shadow.update(renderer, scene, camera, object);
 	};
@@ -397,16 +357,18 @@ export function createTranslucentCrystalMaterial(
 		shader.uniforms.crystalMipBias = { value: lighting.materialTextureMipBias };
 
 		const varyings = 'varying vec3 vCrystalPosition,vCrystalNormal,vCrystalTangent;\nvarying float vCrystalHandedness;\nvarying vec2 vCrystalUV0,vCrystalUV1,vCrystalUV2,vCrystalUV3;';
+		const uvAttrs = [1, 2, 3]
+			.filter((ch) => p.requiredUv.includes(ch))
+			.map((ch) => `#ifndef USE_UV${ch}\nattribute vec2 uv${ch};\n#endif`)
+			.join('\n');
 		shader.vertexShader = shader.vertexShader
 			.replace('#if defined ( USE_ENVMAP ) || defined ( USE_SKINNING )', '#if 1')
 			.replace('#include <common>', `#include <common>\n${varyings}`)
 			.replace(
 				'#include <project_vertex>',
-				`#include <project_vertex>\nvCrystalPosition=mvPosition.xyz;\nvCrystalNormal=transformedNormal;\nvCrystalTangent=transformedTangent;\nfloat crystalParity=sign(determinant(mat3(modelMatrix)));\n#ifdef USE_INSTANCING\ncrystalParity*=sign(determinant(mat3(instanceMatrix)));\n#endif\nvCrystalHandedness=tangent.w*crystalParity;\nvCrystalUV0=uv;\nvCrystalUV1=uv1;\nvCrystalUV2=${p.requiredUv.includes(2) ? 'uv2' : 'uv'};\nvCrystalUV3=${p.requiredUv.includes(3) ? 'uv3' : 'uv'};`,
+				`#include <project_vertex>\nvCrystalPosition=mvPosition.xyz;\nvCrystalNormal=transformedNormal;\nvCrystalTangent=transformedTangent;\nfloat crystalParity=sign(determinant(mat3(modelMatrix)));\n#ifdef USE_INSTANCING\ncrystalParity*=sign(determinant(mat3(instanceMatrix)));\n#endif\nvCrystalHandedness=tangent.w*crystalParity;\nvCrystalUV0=uv;\nvCrystalUV1=${p.requiredUv.includes(1) ? 'uv1' : 'uv'};\nvCrystalUV2=${p.requiredUv.includes(2) ? 'uv2' : 'uv'};\nvCrystalUV3=${p.requiredUv.includes(3) ? 'uv3' : 'uv'};`,
 			);
-		shader.vertexShader =
-			'#ifndef USE_UV1\nattribute vec2 uv1;\n#endif\n#ifndef USE_UV2\nattribute vec2 uv2;\n#endif\n#ifndef USE_UV3\nattribute vec2 uv3;\n#endif\n' +
-			shader.vertexShader;
+		if (uvAttrs) shader.vertexShader = `${uvAttrs}\n${shader.vertexShader}`;
 		if (typeof lighting.shadow !== 'number') {
 			shader.vertexShader = lighting.shadow.vertexDeclarations + shader.vertexShader;
 			shader.vertexShader = shader.vertexShader.replace(
@@ -432,7 +394,8 @@ vec4 bodySample=texture2D(crystalD,bodyUV);
 vec3 rawBody=bodySample.rgb*clamp(second,0.0,1.0);
 vec3 halfGrey=mix(rawBody,vec3(dot(rawBody,vec3(.3,.59,.11))),.5);
 vec3 masks=texture2D(crystalO,vCrystalUV0).rgb;
-vec3 nativeLight=max(crystalNativeLight,vec3(.001));
+float nlLen=length(crystalNativeLight);
+vec3 nativeLight=nlLen>1e-5?crystalNativeLight/nlLen:vec3(0.0,0.0,1.0);
 vec3 editorLight=vec3(nativeLight.x,-nativeLight.y,nativeLight.z);
 vec3 viewLight=mat3(viewMatrix)*editorLight;
 float strip=1.0-abs(dot(viewLight,reflect(-view,normal)));
@@ -479,8 +442,7 @@ diffuseColor.a=coverage;
 				`#include <common>\n${varyings}\n${declarations}\nuniform float crystalHDRScale,crystalShadow,crystalDayNight,crystalJewelryStrength,crystalMipBias;\nuniform vec3 crystalNativeLight,crystalNativeLightColor;\n${typeof lighting.shadow === 'number' ? '' : lighting.shadow.fragment}\n${samples}${core}`,
 			)
 			.replace('#include <map_fragment>', materialBody)
-			.replace('#include <alphamap_fragment>', '')
-			.replace('#include <color_fragment>', '');
+			.replace('#include <alphamap_fragment>', '');
 	};
 	material.customProgramCacheKey = () =>
 		`translucent-crystal-native-4-world-frame-v1:${JSON.stringify(p.requiredUv)}:${typeof lighting.shadow === 'number' ? 'native-runtime-scalar-shadow' : lighting.shadow.programKey}`;

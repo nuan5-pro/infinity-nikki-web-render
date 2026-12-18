@@ -179,6 +179,8 @@ describe('Cloth static active colour core', () => {
 
 		material.onBeforeCompile(shader, {} as WebGLRenderer);
 		expect(shader.fragmentShader).toContain('csGlintFirstRG*csGlintRG');
+		expect(shader.fragmentShader).toContain('vec2(sign(normalScale.x),-sign(normalScale.y))*csGlint_HeightRatio');
+		expect(shader.fragmentShader).toContain('vec3 csGlintNormal=normalize(tbn*csGlintMap)*faceDirection;');
 		expect(shader.fragmentShader).toContain('csRainbowMask*csRainbow_D_BlendWeight');
 		expect(shader.fragmentShader).toContain('csGlint*csGlint_TotalEmissiveControl');
 		expect(shader.fragmentShader).toContain('texture2D(csO1,vec2(0)).r');

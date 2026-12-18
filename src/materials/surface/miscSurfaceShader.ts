@@ -57,7 +57,7 @@ export function readFurnitureMiscSurface(value: unknown): FurnitureMiscSurface |
 	const p = value as FurnitureMiscSurface;
 	if (p.version !== 1 || p.family !== 'misc-surface' || !Object.hasOwn(roles, p.variant) ||
 		typeof p.twoSided !== 'boolean' || p.alphaCutoff !== (p.variant === 'interact-srme' ? .05 :
-			['color-glow', 'blue-crystal', 'scene-masked', 'gameplay17-panel'].includes(p.variant) ? .3333 : 0) ||
+		['color-glow', 'blue-crystal', 'scene-masked', 'gameplay17-panel'].includes(p.variant) ? .3333 : 0) ||
 		!Array.isArray(p.requiredUv) || !p.requiredUv.includes(0) ||
 		(['painted-carpet', 'color-glow', 'gameplay17-panel'].includes(p.variant) && !p.requiredUv.includes(1)) ||
 		!p.requiredUv.every((v) => v === 0 || v === 1) ||
@@ -103,7 +103,7 @@ float miscPow(float a, float b) { return a>0.0 ? pow(a,b) : 0.0; }
 vec3 miscPow(vec3 a, float b) {
   return vec3(miscPow(a.r,b), miscPow(a.g,b), miscPow(a.b,b));
 }
-vec3 miscFrameVector(mat3 tbn, vec3 n) { return normalize(tbn*vec3(n.x,-n.y,n.z)); }
+vec3 miscFrameVector(mat3 tbn, vec3 n) { return normalize(tbn*n); }
 mat3 miscTangentFrame(vec3 position, vec3 n, vec2 uv) {
   vec3 dx = dFdx(position), dy = dFdy(position);
   vec2 ux = dFdx(uv), uy = dFdy(uv);
@@ -121,7 +121,7 @@ mat3 miscTangentFrame(vec3 position, vec3 n, vec2 uv) {
 const glints = /* glsl */ `
 vec3 miscGlints(vec2 uv, vec3 view, mat3 tbn, vec3 tangentNormal) {
   // Fixed time: only the authored view/shining offsets remain.
-  vec2 tangentView = vec2(dot(view,tbn[0]), -dot(view,tbn[1]));
+  vec2 tangentView = vec2(dot(view,tbn[0]), dot(view,tbn[1]));
   float depth = miscGlint_HeightRatio*(miscGlint_TextureDepth-.5);
   vec2 cellA = texture2D(miscC, uv*miscGlint_TextureTiling+tangentView*depth).rg;
   vec2 nativeView = furnitureNativeWorld(transpose(mat3(viewMatrix))*view).xy;
@@ -155,7 +155,7 @@ vec3 right = cross(-miscView,vec3(0,1,0));
 right = dot(right,right)>1e-8 ? normalize(right) : vec3(1,0,0);
 vec3 up = normalize(cross(-miscView,right));
 vec2 matcapUV = vec2(dot(reflected,right),-dot(reflected,up))*.5*miscRainbow_Tiling+.5;
-float noH = dot(miscTBN*vec3(tangentNormal.x,-tangentNormal.y,tangentNormal.z),normalize(miscView+miscKeyDir));
+float noH = dot(miscTBN*tangentNormal,normalize(miscView+miscKeyDir));
 float spec = min(miscPow(noH,miscNoH_Falloff),1.0);
 vec3 shell = mix(shellBase.rgb,texture2D(miscD1,matcapUV).rgb,spec*shellBase.a);
 float along = clamp(uv.x-.5,0.0,1.0);
@@ -207,7 +207,7 @@ vec3 axis = vec3(0,0,1);
 normal = miscFrameVector(miscTBN,miscBlendNormal(normalize(vec3(baseN.xy+detailN.xy,baseN.z*detailN.z)),axis));
 vec3 reflectionNormal = miscFrameVector(miscTBN,detailN);
 
-vec2 parallax = vec2(dot(miscView,miscTBN[0]),-dot(miscView,miscTBN[1]));
+vec2 parallax = vec2(dot(miscView,miscTBN[0]),dot(miscView,miscTBN[1]));
 float depth = texture2D(miscC,uv*miscHeight_Tiling).r*miscHeight_Intensity;
 vec3 inner3 = texture2D(miscO1,uv*4.0*miscTile_2.xy+parallax*miscHeight_3*(depth-.5)).rgb;
 vec3 inner4 = texture2D(miscO2,uv*4.0*miscTile_2.zw+parallax*miscHeight_4*(depth-.5)).rgb;
@@ -259,7 +259,7 @@ miscSpecular = clamp(mix(miscSpecularValue,dot(diffuseColor.rgb,vec3(.5)),miscAl
 vec2 uv = vMiscUV0;
 vec3 tangentNormal = miscNormal(texture2D(miscN,uv*miscNormalTiling).rg,1.0);
 normal = miscFrameVector(miscTBN,tangentNormal);
-vec2 tangentView = vec2(dot(miscView,miscTBN[0]),-dot(miscView,miscTBN[1]));
+vec2 tangentView = vec2(dot(miscView,miscTBN[0]),dot(miscView,miscTBN[1]));
 vec4 detail = texture2D(miscD1,uv-.5*miscDepth*tangentView);
 vec3 refracted = normalize(furnitureNativeWorld(transpose(mat3(viewMatrix))*(-miscView-normal*miscNormalDistortion)));
 vec2 panorama = vec2(fract(atan(-refracted.x,-refracted.z)/6.28318530718),
@@ -351,7 +351,24 @@ export function applyMiscSurfaceShader(
 	material.alphaTest = profile.alphaCutoff;
 	material.roughness = 1;
 	material.metalness = 1;
-	material.map = material.normalMap = material.metalnessMap = material.roughnessMap = material.aoMap = material.emissiveMap = null;
+	if (profile.alphaCutoff > 0 && sampling.D) {
+		const map = sampling.D;
+		map.channel = 0;
+		if (profile.variant === 'color-glow') {
+			const tiling = profile.scalars['UV Tiling'] ?? 1;
+			map.repeat.set(tiling, tiling);
+			map.offset.set(profile.scalars['X Offset'] ?? 0, profile.scalars['Y Offset'] ?? 0);
+		} else if (profile.variant === 'interact-srme') {
+			const tiling = profile.scalars.DiffuseTiling ?? 1;
+			map.repeat.set(tiling, tiling);
+			map.offset.set(0, 0);
+		}
+		map.updateMatrix();
+		material.map = map;
+	} else {
+		material.map = null;
+	}
+	material.normalMap = material.metalnessMap = material.roughnessMap = material.aoMap = material.emissiveMap = null;
 	material.addEventListener('dispose', () => Object.values(sampling).forEach((texture) => texture.dispose()));
 
 	const keyDir = { value: new Vector3() };
@@ -410,7 +427,7 @@ diffuseColor *= texture2D(miscD,miscBaseUV);`
 				: profile.variant === 'interact-srme' ? `vec2 miscBaseUV = vMiscUV0*miscDiffuseTiling;
 vec4 miscBody = texture2D(miscD,miscBaseUV);
 diffuseColor *= vec4(miscBody.rgb,mix(miscOpacityMin,miscOpacityMax,miscBody.a));`
-				: profile.alphaCutoff > 0 ? 'diffuseColor *= texture2D(miscD,vMiscUV0);' : '')
+					: profile.alphaCutoff > 0 ? 'diffuseColor *= texture2D(miscD,vMiscUV0);' : '')
 			.replace('#include <normal_fragment_maps>', `
 vec3 miscView = isOrthographic ? vec3(0,0,1) : normalize(vViewPosition);
 mat3 miscTBN = miscTangentFrame(-vViewPosition,normal,vMiscUV0);

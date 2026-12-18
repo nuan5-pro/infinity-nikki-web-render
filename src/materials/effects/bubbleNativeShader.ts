@@ -10,6 +10,7 @@ import {
 	SRGBColorSpace,
 	Vector3,
 	Vector4,
+	type BufferGeometry,
 	type Texture,
 } from 'three';
 import { getEditorMaterialPreviewContext } from '../jewel/characterJewelPreview.js';
@@ -34,11 +35,11 @@ export interface FurnitureBubbleNative {
 
 export const EFFECT_UV1_ATTRIBUTE = 'effectUv1';
 
-const roles = {
+const sharedRoles = {
 	D: 'T_Bubble_D', O: 'T_BubbleSpec', T: 'T_BubbleWarp',
-	O1: 'T_Parallax_LineRM', D1: 'T_Parallax_Line', D2: 'Glint_Texture', O2: 'Glint_Mask', S: 'T_Bubble_HDR',
+	O1: 'T_Parallax_LineRM', D1: 'T_Parallax_Line', S: 'T_Bubble_HDR',
 };
-const { O2: _glintMask, ...sharedRoles } = roles;
+const roles = { ...sharedRoles, D2: 'Glint_Texture', O2: 'Glint_Mask' };
 const secondaryRoles = { ...sharedRoles, D2: 'T_Bubble_D_2U' };
 
 export function readBubbleNative(value: unknown): FurnitureBubbleNative | null {
@@ -65,16 +66,14 @@ export function readBubbleNative(value: unknown): FurnitureBubbleNative | null {
 		) return null;
 	}
 
-	const u = p.uniforms;
-	if (
-		u[1]![0] < 1 || u[1]![1] < u[1]![0] || u[1]![1] > 64 ||
-		(!p.secondary && u[2]![3] === u[3]![0]) || u[8]![0] >= 1 || u[10]![3] <= 0 ||
-		u[12]![1] === u[12]![2] ||
-		u[14]!.some((v, i) => v !== (i === 0 ? 1 : 0)) || u[15]![2] !== 0 ||
-		u[7]!.some((v) => v < 0) ||
-		[u[3]![1], u[9]![0], u[12]![0], u[17]![1], u[18]![3], u[21]![0], u[21]![2]].some((v) => v < 0)
-	) return null;
 	return p;
+}
+
+function hasBubbleNativeAnimation(profile: FurnitureBubbleNative): boolean {
+	const u = profile.uniforms;
+	const speeds = [u[0]![0], u[0]![1], u[4]![3], u[5]![0], u[5]![1], u[5]![2]];
+	if (!profile.secondary) speeds.push(u[16]![2], u[16]![3], u[19]![3], u[20]![0]);
+	return speeds.some((v) => v !== 0);
 }
 
 const varyings = 'varying vec2 vBubbleUv; varying vec3 vBubblePosition, vBubbleNormal, vBubbleOrigin;';
@@ -130,7 +129,7 @@ float edge=1.0-facing;
 
 // Native ray march starts at height one and includes the two terminal steps.
 vec2 lineUv=vBubbleUv*bubbleMaterial[0].z+bubbleTime*bubbleMaterial[0].xy;
-float steps=mix(bubbleMaterial[1].y,bubbleMaterial[1].x,min(abs(tangentView.z),1.0));
+float steps=max(mix(bubbleMaterial[1].y,bubbleMaterial[1].x,min(abs(tangentView.z),1.0)),1.0);
 float rayZ=(tangentView.z < 0.0 ? -1.0 : 1.0) * max(abs(tangentView.z), 0.001);
 vec2 ray=-tangentView.xy/rayZ*bubbleMaterial[0].w;
 vec2 delta=ray/steps;
@@ -235,14 +234,19 @@ export function createBubbleNativeMaterial(profile: FurnitureBubbleNative, sourc
 		sampling[role] = texture;
 	}
 
+	const animated = hasBubbleNativeAnimation(profile);
+	const validatedGeometries = new WeakSet<BufferGeometry>();
 	const material = new MeshBasicMaterial({ transparent: true, depthWrite: false, forceSinglePass: true });
 	const lightDirection = { value: new Vector3() };
 	const lightColor = { value: new Vector3() };
 	const timeOfDay = { value: 12 };
 	const time = { value: 0 };
-	material.onBeforeRender = (renderer, scene, _camera, geometry) => {
-		if (!geometry.getAttribute('uv') || !geometry.getAttribute('normal')) throw new Error('[Bubbles] source UV0/normal required');
-		if (secondary && !geometry.getAttribute(EFFECT_UV1_ATTRIBUTE)) throw new Error('[Bubbles] source UV1 required');
+	material.onBeforeRender = (renderer, scene, _camera, geometry, object) => {
+		if (!validatedGeometries.has(geometry)) {
+			if (!geometry.getAttribute('uv') || !geometry.getAttribute('normal')) throw new Error('[Bubbles] source UV0/normal required');
+			if (secondary && !geometry.getAttribute(EFFECT_UV1_ATTRIBUTE)) throw new Error('[Bubbles] source UV1 required');
+			validatedGeometries.add(geometry);
+		}
 
 		const context = getEditorMaterialPreviewContext(renderer, scene);
 		const lighting = context.lighting();
@@ -253,6 +257,9 @@ export function createBubbleNativeMaterial(profile: FurnitureBubbleNative, sourc
 		}
 		timeOfDay.value = lighting.tod.minute / 60;
 		time.value = Math.fround(context.clock());
+		if (animated && object.visible && typeof renderer.getRenderTarget === 'function' && !renderer.getRenderTarget()) {
+			context.draw();
+		}
 	};
 	material.addEventListener('dispose', () => Object.values(sampling).forEach((texture) => texture.dispose()));
 	material.customProgramCacheKey = () => secondary ? 'furniture-bubbles-native-secondary-uv-v1' : 'furniture-bubbles-native-parallax-glint-cube-static-v1';

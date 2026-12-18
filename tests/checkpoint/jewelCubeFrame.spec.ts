@@ -112,4 +112,45 @@ describe('jewel panorama final world frame', () => {
 		split.dispose();
 		shared.dispose();
 	});
+
+	it('keeps DX +dP/dv handedness across derivative and native frames and deduplicates matching samplers', () => {
+		const source = new DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1);
+		const tex = (parameter: string, rgbScale = 1) => ({
+			parameter,
+			sRGB: false,
+			rgbScale,
+			addressX: 'TA_Wrap',
+			addressY: 'TA_Wrap',
+			mipmaps: true,
+			nearest: false,
+			cube: false,
+		});
+		const config: FurnitureJewel = {
+			family: 'opal',
+			requiredUv: [0],
+			alphaMode: 'constant',
+			blend: 'opaque',
+			alphaCutoff: 0,
+			scalars: {},
+			colors: {},
+			opal: { parallax: true, heightGradient: false },
+			textures: { N: tex('Normal', 1), N1: tex('Detail', 4) },
+		};
+		const material = createJewelMaterial(config, { N: source, N1: source });
+		const shader = {
+			vertexShader: ShaderLib.basic.vertexShader,
+			fragmentShader: ShaderLib.basic.fragmentShader,
+			uniforms: {},
+		} as Parameters<typeof material.onBeforeCompile>[0];
+		material.onBeforeCompile(shader, {} as WebGLRenderer);
+
+		expect(shader.fragmentShader).toContain('mat3(vJewelTangent, -cross(vJewelNormal,vJewelTangent)*vJewelHandedness, vJewelNormal)');
+		expect(shader.fragmentShader).not.toContain('xy.y = -xy.y');
+		expect(shader.fragmentShader).toContain('#define jewelN1 jewelN');
+		expect(shader.uniforms.jewelScaleN!.value).toBe(1);
+		expect(shader.uniforms.jewelScaleN1!.value).toBe(4);
+		expect(material.customProgramCacheKey()).toContain('N1=N');
+		material.dispose();
+		source.dispose();
+	});
 });

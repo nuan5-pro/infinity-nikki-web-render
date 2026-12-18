@@ -10,11 +10,6 @@ import {
 } from 'three';
 import {
 	createLongFeatherMaterial,
-	evaluateLongFeatherBase,
-	evaluateLongFeatherMatcap,
-	evaluateLongFeatherGreyCoverage,
-	longFeatherCloudGate,
-	longFeatherCovered,
 	longFeatherNormalSigns,
 	readFurnitureLongFeather,
 	validateLongFeatherGeometry,
@@ -109,79 +104,6 @@ describe('current native masked long-feather domain', () => {
 		expect(readFurnitureLongFeather(c)).toBeNull();
 	});
 
-	it('retains the real red mask plus source screen-noise threshold', () => {
-		const c = fixture();
-		expect(longFeatherCovered(c, 0.4, 0, [0.5, 0.5])).toBe(false);
-		expect(longFeatherCovered(c, 0.41666, 0, [0.5, 0.5])).toBe(true);
-		expect(longFeatherCovered(c, 0.1, 0, [4.5, 0.5])).toBe(true);
-		expect(longFeatherCovered(c, 0.4, 1, [0.5, 0.5])).toBe(true);
-		expect(longFeatherCovered(c, 0.4, 0, [5.5, 0.5])).toBe(false);
-	});
-
-	it('keeps GreyTrans alpha distinct from the late velocity-depth threshold', () => {
-		const u = fixture().uniforms;
-		u[38]![1] = 1.2;
-		u[41]![3] = Math.fround(0.333);
-
-		const below = evaluateLongFeatherGreyCoverage(u, 0.2, false, 0);
-		expect(below.alpha).toBeCloseTo(0.24);
-		expect(below.oitEligible).toBe(true);
-		expect(below.depthCovered).toBe(false);
-		expect(evaluateLongFeatherGreyCoverage(u, 0.3, false, 0).depthCovered).toBe(true);
-		expect(evaluateLongFeatherGreyCoverage(u, 1, false, 0).alpha).toBe(1);
-		expect(evaluateLongFeatherGreyCoverage(u, 1, true, 0)).toEqual({
-			alpha: 0,
-			oitEligible: false,
-			depthCovered: true,
-		});
-		expect(evaluateLongFeatherGreyCoverage(u, 0.5, false, 0.5).alpha).toBeCloseTo(0.3);
-		expect(evaluateLongFeatherGreyCoverage(u, 0, false, 0).depthCovered).toBe(false);
-		// Baseline 328 colour EID21378, primitive1849 at (734,365). The matching
-		// velocity fragment EID21903 discards despite contributing OIT alpha.
-		u[38]![1] = Math.fround(1.2);
-
-		const native = evaluateLongFeatherGreyCoverage(u, 0.24408331513404846, false, 0);
-		expect(native.alpha).toBeCloseTo(0.2928999960422516, 7);
-		expect(native.oitEligible).toBe(true);
-		expect(native.depthCovered).toBe(false);
-		expect(Math.round((1 - native.alpha) * 255)).toBe(180);
-		u[26]![0] = 1;
-		expect(() => evaluateLongFeatherGreyCoverage(u, 0.5, false, 0)).toThrow(/static source domain/);
-	});
-
-	it('does not promote the captured zero cloud gate to arbitrary weather', () => {
-		expect(longFeatherCloudGate(0, 0)).toBe(0);
-		expect(longFeatherCloudGate(0.5, 0)).toBe(0.0625);
-		expect(longFeatherCloudGate(0.5, 0.5)).toBe(0);
-		expect(longFeatherCloudGate(2, 0)).toBe(1);
-		expect(() => longFeatherCloudGate(NaN, 0)).toThrow(/cloud gate/);
-	});
-
-	it('uses native vertex blue for AO and distinct mask green for metallic', () => {
-		const c = fixture();
-		c.uniforms[36]![0] = 0.35;
-
-		const whiteVertex = evaluateLongFeatherBase(c, [1, 1, 1], [1, 1, 1], [1, 0, 1], [1, 0.8, 0.2], 1, 0);
-		const blackVertex = evaluateLongFeatherBase(c, [1, 1, 1], [1, 1, 1], [1, 0, 1], [1, 0.8, 0.2], 0, 0);
-		expect(whiteVertex.ao).toBe(0.5);
-		expect(blackVertex.ao).toBe(1);
-		expect(blackVertex.metalness).toBeCloseTo(0.28);
-		expect(blackVertex.base).toEqual([0.4, 0.398125, 0.352083]);
-	});
-
-	it('retains matcap magnitude contrast and its source metallic coefficient', () => {
-		const c = fixture();
-		expect(evaluateLongFeatherMatcap(c, [1, 1, 1], [0.4, 0.4, 0.4], 0, 0.5, 1, 1)).toEqual([
-			0, 0, 0,
-		]);
-
-		const color = evaluateLongFeatherMatcap(c, [1, 1, 1], [0.4, 0.4, 0.4], 1, 0.5, 1, 1);
-		expect(color.every((v) => Number.isFinite(v) && v > 0)).toBe(true);
-
-		const black = evaluateLongFeatherMatcap(c, [0, 0, 0], [0.4, 0.4, 0.4], 1, 0.5, 1, 1);
-		expect(black).toEqual([0, 0, 0]);
-	});
-
 	it('requires native RGBA before merge, never synthesizes missing inputs', () => {
 		const geometry = new BufferGeometry();
 		for (const [key, n] of [
@@ -241,7 +163,7 @@ describe('current native masked long-feather domain', () => {
 		const shader = {
 			vertexShader: ShaderLib.standard.vertexShader,
 			fragmentShader: ShaderLib.standard.fragmentShader,
-			uniforms: {},
+			uniforms: {} as Record<string, { value: unknown }>,
 		};
 
 		material.onBeforeCompile(shader as never, {} as never);
@@ -253,8 +175,13 @@ describe('current native masked long-feather domain', () => {
 		expect(shader.fragmentShader).toContain('float roughnessFactor=0.9;');
 		expect(shader.fragmentShader).toContain('float metalnessFactor=clamp(featherMask1.g*lfMaterial[36].x,0.0,1.0);');
 		expect(shader.fragmentShader).not.toContain('#include <color_fragment>');
+		expect(shader.fragmentShader).not.toContain('#include <alphamap_fragment>');
+		expect(shader.fragmentShader).not.toContain('#include <alphatest_fragment>');
 		expect(material.transparent).toBe(false);
 		expect(material.depthWrite).toBe(true);
+		expect(material.alphaTest).toBe(c.cutoff);
+		expect(material.alphaMap).toBe(shader.uniforms.lfMask0!.value);
+		expect(material.alphaMap?.channel).toBe(0);
 		expect(material.map?.channel).toBe(1);
 		expect(material.userData.longFeather).toBe(c);
 		material.dispose();
@@ -280,6 +207,7 @@ describe('current native masked long-feather domain', () => {
 		expect(material.transparent).toBe(true);
 		expect(material.depthWrite).toBe(false);
 		expect(material.alphaTest).toBe(0);
+		expect(material.alphaMap).toBeNull();
 		expect(material.forceSinglePass).toBe(true);
 		expect(material.side).toBe(DoubleSide);
 		expect(material.blending).toBe(NormalBlending);

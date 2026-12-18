@@ -385,8 +385,7 @@ float effectColorFresnel = effectEdge <= 0.0 ? 0.0 : pow(effectEdge, effectExpon
 float effectAlphaFresnel = effectEdge <= 0.0 ? 0.0 : pow(effectEdge, effectExponents.y);
 float effectWarp = texture2D(effectThird, vEffectUv).r * effectWarpIntensity;
 vec4 effectD = texture2D(effectDiffuse, vEffectUv + vec2(effectWarp));
-// bca879f1 L161-164 cancels the half-texel-centre offsets to 0.5+N.xy/size,
-// not 0.5+0.5*N.xy/size. UE view X/Z reverse in the frontend coordinate chain.
+// Half-texel center offsets cancel to 0.5 + N.xy / size; view X/Z invert in the frontend frame.
 vec2 effectSpecUv = ${
 	b.mode === 'simple'
 		? 'vec2(0.5) + effectNormal.xy * vec2(0.5, -0.5) / effectSpecSize'

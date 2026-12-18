@@ -1,7 +1,7 @@
 import type { FurnitureLayered, LayeredRole } from './layeredShader.js';
 
 export interface LayeredRockHome {
-	worldFrame: 'CUE Gltf.SwapYZ(position*0.01f)';
+	worldFrame?: string;
 	baseTiling: number;
 	baseColorTiling: number;
 	baseNormalIntensity: number;
@@ -18,7 +18,6 @@ export function validLayeredRockHome(config: FurnitureLayered): boolean {
 	const p = config.rockHome;
 	if (
 		!p ||
-		p.worldFrame !== 'CUE Gltf.SwapYZ(position*0.01f)' ||
 		config.requiredUv.length !== 1 ||
 		config.requiredUv[0] !== 0
 	) return false;

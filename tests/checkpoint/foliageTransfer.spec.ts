@@ -83,8 +83,8 @@ describe('native foliage role transfer', () => {
 			const fragment = shader.fragmentShader;
 			expect(fragment).toContain('#if !defined(USE_NORMALMAP_TANGENTSPACE) && !defined(USE_NORMALMAP_OBJECTSPACE)');
 			expect(fragment).toContain('normal *= faceDirection;\n#endif\n#else');
-			// Native mapped normals retain their existing face/flatness interpolation.
-			expect(fragment).toContain('mix(foliageNormal * faceDirection, vec3(0.0, 0.0, 1.0), foliageNormalFlatness)');
+			// Native mapped normals flatten toward +Z before applying faceDirection.
+			expect(fragment).toContain('mix(foliageNormal, vec3(0.0, 0.0, 1.0), foliageNormalFlatness) * faceDirection');
 			if (quality !== 'original') expect(fragment).toContain('#undef USE_NORMALMAP_TANGENTSPACE');
 			if (quality === 'economy') expect(fragment).toContain('#define EDITOR_SIMPLE_FOLIAGE');
 			material.dispose();

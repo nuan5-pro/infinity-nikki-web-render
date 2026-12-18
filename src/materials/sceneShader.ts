@@ -336,7 +336,7 @@ vec3 mapN = vec3(sourceNormalRG, sqrt(max(1.0 - dot(sourceNormalRG, sourceNormal
 					) +
 					(scene.edge
 						? `
-sceneEdgeRGB = sceneSourceEdgeRGB(sceneEdgeColor.rgb, sceneEdgeRange, sceneEdgeUseCoatingMask, sceneOrm.a, dot(normal, normalize(vViewPosition)));
+sceneEdgeRGB = sceneSourceEdgeRGB(sceneEdgeColor.rgb, sceneEdgeRange, sceneEdgeUseCoatingMask, sceneOrm.a, dot(normal, isOrthographic ? vec3(0.0, 0.0, 1.0) : normalize(vViewPosition)));
 diffuseColor.rgb = clamp(sceneRawBase + sceneEdgeRGB, 0.0, 1.0);
 #include <color_fragment>`
 						: ''),
@@ -348,27 +348,27 @@ diffuseColor.rgb = clamp(sceneRawBase + sceneEdgeRGB, 0.0, 1.0);
 			.replace(
 				'#include <emissivemap_fragment>',
 				optics ? `totalEmissiveRadiance = sceneOpticsEmissive;
-#if defined(USE_INSTANCING_COLOR) || defined(USE_BATCHING_COLOR)
-totalEmissiveRadiance *= vColor;
+#if defined(USE_COLOR) || defined(USE_COLOR_ALPHA)
+totalEmissiveRadiance *= vColor.rgb;
 #endif`
 					: relief
-					? `totalEmissiveRadiance = max(sceneDiffuse.rgb * sceneDiffuse.a * sceneEmissive + sceneSparkle, vec3(0.0));
-#if defined(USE_INSTANCING_COLOR) || defined(USE_BATCHING_COLOR)
-totalEmissiveRadiance *= vColor;
+						? `totalEmissiveRadiance = max(sceneDiffuse.rgb * sceneDiffuse.a * sceneEmissive + sceneSparkle, vec3(0.0));
+#if defined(USE_COLOR) || defined(USE_COLOR_ALPHA)
+totalEmissiveRadiance *= vColor.rgb;
 #endif`
-					: scene.emissiveSource
-					? `vec4 sourceEmission = ${scene.emissiveSource === 'T' ? 'texture2D(sceneEmissionMap, vMapUv)' : scene.emissiveSource === 'D' ? 'sceneDiffuse' : 'sceneOrm'};
+						: scene.emissiveSource
+							? `vec4 sourceEmission = ${scene.emissiveSource === 'T' ? 'texture2D(sceneEmissionMap, vMapUv)' : scene.emissiveSource === 'D' ? 'sceneDiffuse' : 'sceneOrm'};
 totalEmissiveRadiance = ${scene.edge ? 'sourceEmission.rgb * sourceEmission.a * sceneEmissive' : 'max(sourceEmission.rgb * sourceEmission.a * sceneEmissive, vec3(0.0))'};
 ${scene.edge ? 'totalEmissiveRadiance = max(totalEmissiveRadiance + sceneEdgeRGB * sceneEdgeColor.a, vec3(0.0));' : ''}
-#if defined(USE_INSTANCING_COLOR) || defined(USE_BATCHING_COLOR)
-totalEmissiveRadiance *= vColor;
+#if defined(USE_COLOR) || defined(USE_COLOR_ALPHA)
+totalEmissiveRadiance *= vColor.rgb;
 #endif`
-					: scene.edge
-						? `totalEmissiveRadiance = max(sceneEdgeRGB * sceneEdgeColor.a, vec3(0.0));
-#if defined(USE_INSTANCING_COLOR) || defined(USE_BATCHING_COLOR)
-totalEmissiveRadiance *= vColor;
+							: scene.edge
+								? `totalEmissiveRadiance = max(sceneEdgeRGB * sceneEdgeColor.a, vec3(0.0));
+#if defined(USE_COLOR) || defined(USE_COLOR_ALPHA)
+totalEmissiveRadiance *= vColor.rgb;
 #endif`
-						: 'totalEmissiveRadiance = vec3(0.0);',
+								: 'totalEmissiveRadiance = vec3(0.0);',
 			);
 	};
 	material.customProgramCacheKey = () => {

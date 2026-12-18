@@ -54,7 +54,7 @@ vec3 dx = dFdx(-vDiamondView), dy = dFdy(-vDiamondView);
 vec2 ux = dFdx(vDiamondUv), uy = dFdy(vDiamondUv);
 vec3 t = cross(dy,n)*ux.x + cross(n,dx)*uy.x, b = cross(dy,n)*ux.y + cross(n,dx)*uy.y;
 vec2 rg = texture2D(diamondN, vDiamondUv * diamondCaustic.x).rg * 2.0 - 1.0;
-vec3 mapped = normalize(t * rg.x / max(length(t),0.00001) - b * rg.y / max(length(b),0.00001) +
+vec3 mapped = normalize(t * rg.x / max(length(t),0.00001) + b * rg.y / max(length(b),0.00001) +
 	n * sqrt(max(0.0,1.0-dot(rg,rg))));
 vec3 ray = normalize(-(view + mapped * diamondCaustic.y));
 ray = normalize(furnitureNativeWorld(transpose(mat3(viewMatrix)) * ray));

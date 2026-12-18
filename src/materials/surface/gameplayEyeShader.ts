@@ -51,11 +51,11 @@ export function readFurnitureGameplayEye(value: unknown): FurnitureGameplayEye |
 			const v = p.colors?.[k];
 			return Array.isArray(v) && v.length === 4 && v.every(Number.isFinite);
 		}) || !c.roles.every(k => {
-			const t = p.textures?.[k];
-			return t && typeof t.parameter === 'string' && typeof t.sRGB === 'boolean' &&
+		const t = p.textures?.[k];
+		return t && typeof t.parameter === 'string' && typeof t.sRGB === 'boolean' &&
 				['TA_Wrap', 'TA_Clamp', 'TA_Mirror'].includes(t.addressX ?? '') &&
 				['TA_Wrap', 'TA_Clamp', 'TA_Mirror'].includes(t.addressY ?? '') && typeof t.mipmaps === 'boolean' && typeof t.nearest === 'boolean';
-		})) return null;
+	})) return null;
 	return p;
 }
 
@@ -181,13 +181,19 @@ export function createGameplayEyeMaterial(p: FurnitureGameplayEye, sources: Part
 	const transparent = p.blend === 'translucent';
 	const material = p.family === 'cornea'
 		? new MeshBasicMaterial({ side, transparent, depthWrite: false })
-		: new MeshStandardMaterial({ side, transparent, depthWrite: !transparent, alphaTest: transparent ? 0 : p.alphaCutoff });
+		: new MeshStandardMaterial({
+			side,
+			transparent,
+			depthWrite: !transparent,
+			alphaTest: p.family === 'lash' ? (p.alphaCutoff > 0 ? p.alphaCutoff : 0.3333) : (transparent ? 0 : p.alphaCutoff),
+		});
 	material.forceSinglePass = true;
 	material.userData.gameplayEye = p;
 
 	const uniforms: Record<string, { value: unknown }> = {};
 	let decl = '';
 	const maps: Texture[] = [];
+	const texturesByRole: Partial<Record<string, Texture>> = {};
 	if (!cfg.roles.every(k => sources[k]?.isTexture)) throw new Error('[GameplayEye] missing source texture');
 	for (const k of cfg.roles) {
 		const t = p.textures[k]!;
@@ -195,9 +201,14 @@ export function createGameplayEyeMaterial(p: FurnitureGameplayEye, sources: Part
 		texture.flipY = false;
 		texture.needsUpdate = true;
 		maps.push(texture);
+		texturesByRole[k] = texture;
 		const key = k === 'N' ? 'eyeNMap' : `eye${k}`;
 		uniforms[key] = { value: texture };
 		decl += `uniform sampler2D ${key};\n`;
+	}
+	if (material instanceof MeshStandardMaterial && material.alphaTest > 0) {
+		if (texturesByRole.D) material.map = texturesByRole.D;
+		else if (p.family === 'lash' && texturesByRole.O) material.alphaMap = texturesByRole.O;
 	}
 	for (const k of cfg.scalars) {
 		uniforms[`e_${k}`] = { value: p.scalars[k] };
@@ -246,6 +257,9 @@ varying vec4 eyeUV; vec3 eyeColor; float eyeAlpha;
 ${decl}${isLit ? lit : ''}${p.family === 'iris' ? iris : p.family === 'lash' ? lash : cornea}`)
 			.replace('#include <map_fragment>', 'eyeEvaluate();diffuseColor=vec4(eyeColor,eyeAlpha);')
 			.replace('#include <color_fragment>', '');
+		if (p.family === 'lash') shader.fragmentShader = shader.fragmentShader
+			.replace('#include <alphamap_fragment>', '')
+			.replace('#include <alphatest_fragment>', '');
 		if (isLit) shader.fragmentShader = shader.fragmentShader
 			.replace('#include <normal_fragment_maps>', 'normal=eyeN;')
 			.replace('#include <roughnessmap_fragment>', 'float roughnessFactor=eyeRough;')

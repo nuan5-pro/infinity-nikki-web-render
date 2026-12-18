@@ -117,6 +117,8 @@ describe('NNCloth UA2 Pattern native inputs', () => {
 		expect(shader.fragmentShader).toContain('vUA2UV1*ua2Fabric.yz,round(ua2Fabric.x)');
 		expect(shader.fragmentShader).toContain('round(ua2Matcap.x)');
 		expect(shader.fragmentShader).toContain('ua2RNM(ua2MainNormal,ua2FabricNormal)');
+		expect(shader.fragmentShader).toContain('normal=normalize(ua2Frame(normal)*ua2TangentNormal);');
+		expect(shader.fragmentShader).not.toContain('ua2SurfaceNormal.y=-ua2SurfaceNormal.y');
 		expect(shader.fragmentShader).toContain('#include <tonemapping_fragment>');
 		expect(shader.fragmentShader).toContain('#include <colorspace_fragment>');
 		expect(shader.uniforms.ua2MPT!.value.image.data[1]).toBe(200);

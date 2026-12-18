@@ -17,7 +17,7 @@ import { applyTranslucentHbcShader } from './glass/translucentHbcShader.js';
 import { applyHomeSurfaceFeatures } from './surface/homeSurfaceFeatures.js';
 import { applyTriplanarHbcShader } from './surface/triplanarHbcShader.js';
 import { applySurfaceExtraShader, readFurnitureSurfaceExtra } from './surface/surfaceExtraShader.js';
-import { createGlassMaterial, readFurnitureGlass } from './glass/glassShader.js';
+import { createGlassMaterial, isOpaqueEquivalentGlass, readFurnitureGlass } from './glass/glassShader.js';
 import { createGameplayGlassMaterial, readFurnitureGameplayGlass } from './glass/gameplayGlassShader.js';
 import { createGameplayEyeMaterial, readFurnitureGameplayEye } from './surface/gameplayEyeShader.js';
 import { applyMiscSurfaceShader, readFurnitureMiscSurface } from './surface/miscSurfaceShader.js';
@@ -55,7 +55,7 @@ import { createDeferredAnimalMaskedCurrentMaterial } from './effects/animalMaske
 import { createFoliageMaterial, readFurnitureFoliage } from './foliage/foliageShader.js';
 import { applyFoliageNormals } from './foliage/foliageNormals.js';
 import { applyFoliageTransmission } from './foliage/foliageTransmission.js';
-import { createEffectMaterial, readFurnitureEffect } from './effects/effectShader.js';
+import { createEffectMaterial, readFurnitureEffect, type FurnitureEffect } from './effects/effectShader.js';
 import { createEffectNeonMaterial } from './effects/effectNeonShader.js';
 import { createEffectDrippingMaterial } from './effects/effectDrippingShader.js';
 import { createEffectDiamondMaterial } from './effects/effectDiamondShader.js';
@@ -67,7 +67,7 @@ import { createMirrorMaterial, readFurnitureMirror } from './glass/mirrorShader.
 import { readFurnitureCharacterJewel } from './jewel/characterJewelShader.js';
 import { createDeferredCharacterJewelPreviewMaterial } from './jewel/characterJewelPreview.js';
 import { readFurnitureIntStaticMeshCurrent } from './surface/intStaticMeshCurrentShader.js';
-import { createDeferredIntStaticMeshCurrentMaterial } from './surface/intStaticMeshCurrentPreview.js';
+import { createIntStaticMeshCurrentPreviewMaterial } from './surface/intStaticMeshCurrentPreview.js';
 import { readFurnitureSceneJewelCurrent } from './jewel/jewelCurrentShader.js';
 import { createDeferredSceneJewelCurrentMaterial } from './jewel/jewelCurrentPreview.js';
 import {
@@ -80,7 +80,6 @@ import {
 	createAnimalSimpleTransMaterial,
 	readFurnitureAnimalSimpleTrans,
 } from './effects/animalSimpleTransShader.js';
-import { createOpalPreviewMaterial, readFurnitureOpalPreview } from './jewel/opalPreviewShader.js';
 import {
 	createNNClothUA2PreviewMaterial,
 	readFurnitureNNClothUA2Preview,
@@ -93,8 +92,6 @@ import {
 	translucentLaceNormalSigns,
 } from './glass/translucentLaceShader.js';
 import { createLayeredMaterial, readFurnitureLayered } from './layered/layeredShader.js';
-import { createCabinetStaticMaterial, readFurnitureCabinetStatic } from './surface/cabinetStaticShader.js';
-import { createNNClothMaterial } from './nncloth/nnclothMaterial.js';
 import { createNNClothPreviewMaterial, readNNClothPreview } from './nncloth/nnclothPreview.js';
 import { createEditorMaterialPreview, readEditorMaterialPreview } from './editorMaterialPreview.js';
 import { createWaterFxResourceMaterial } from './water/waterFxAsset.js';
@@ -153,26 +150,23 @@ export interface TextureSourceSummary {
 	textureReferences: number;
 }
 
+type SourceIdentityMode = 'none' | 'name' | 'basic' | 'full' | 'side';
+
+interface CustomFamilySpec<T = any> {
+	key: string;
+	label: string;
+	read: (value: unknown) => T | null;
+	build: (config: T, textures: ResolvedMaterialTextures, source: Material) => Material;
+	selfSampling?: boolean | ((source: Material) => boolean);
+	identity?: SourceIdentityMode;
+}
+
+const EXTRA_PROFILE_KEYS = ['waterGlintDetail', 'surfaceExtra', 'surface', 'render'] as const;
+
 function getOrCreateRegistryEntry(registry: MaterialRegistry, baseName: string): MaterialRegistryEntry {
 	let entry = registry.get(baseName);
 	if (!entry) {
-		entry = {
-			D: new Map(),
-			M: new Map(),
-			N: new Map(),
-			O: new Map(),
-			T: new Map(),
-			D1: new Map(),
-			N1: new Map(),
-			O1: new Map(),
-			D2: new Map(),
-			N2: new Map(),
-			O2: new Map(),
-			B: new Map(),
-			S: new Map(),
-			C: new Map(),
-			T1: new Map(),
-		};
+		entry = Object.fromEntries(TEXTURE_SLOTS.map((slot) => [slot, new Map()])) as MaterialRegistryEntry;
 		registry.set(baseName, entry);
 	}
 
@@ -359,36 +353,397 @@ async function resolveMaterialTextures({
 	};
 }
 
+function readLightmassBody(value: unknown): LightmassBody | null {
+	if (!value || typeof value !== 'object') return null;
+
+	const c = value as LightmassBody;
+	if (c.family !== 'lightmass-body' || c.version !== 1) return null;
+
+	for (const key of [
+		'diffuseOcc',
+		'specOcc',
+		'roughBias',
+		'materialAO',
+		'uvScale',
+		'normalUvScale',
+		'normalIntensity',
+	] as const) {
+		if (!Number.isFinite(c[key])) return null;
+	}
+
+	for (const [key, size] of [
+		['tint', 3],
+		['occColor', 3],
+		['primitive33', 4],
+		['ao', 2],
+		['roughness', 2],
+		['metalness', 2],
+	] as const) {
+		if (!Array.isArray(c[key]) || c[key].length !== size || !c[key].every(Number.isFinite)) return null;
+	}
+
+	if (
+		![c.srgb, c.mipmaps].every(
+			(values) =>
+				Array.isArray(values) &&
+				values.length === 3 &&
+				values.every((item) => typeof item === 'boolean'),
+		)
+	) return null;
+
+	return c;
+}
+
+function applyIdentity(
+	material: Material,
+	source: Material,
+	key: string,
+	config: unknown,
+	mode: SourceIdentityMode,
+): Material {
+	if (mode === 'none') return material;
+
+	material.name = source.name;
+	material.userData = { ...source.userData, ...material.userData, [key]: config };
+	if (mode === 'name') return material;
+
+	material.visible = source.visible;
+	material.toneMapped = source.toneMapped;
+	if (mode === 'basic') return material;
+
+	material.depthTest = source.depthTest;
+	material.colorWrite = source.colorWrite;
+	if (mode === 'side') material.side = source.side;
+	return material;
+}
+
+function buildEffectMaterial(effect: FurnitureEffect, textures: ResolvedMaterialTextures, source: Material): Material {
+	if (effect.dripping) {
+		const material = createEffectDrippingMaterial(effect.dripping, textures.slots);
+		copyMaterialPresentation(material, source);
+		material.color.setRGB(1, 1, 1);
+		material.opacity = 1;
+		material.transparent = true;
+		material.alphaTest = 0;
+		material.depthWrite = false;
+		material.forceSinglePass = true;
+		return material;
+	}
+	if (effect.fakePbr) {
+		const material = new MeshBasicMaterial();
+		copyMaterialPresentation(material, source);
+		material.color.setRGB(...effect.fakePbr.color);
+		material.opacity = 1;
+		material.transparent = false;
+		material.alphaTest = 0;
+		material.depthWrite = true;
+		return material;
+	}
+	if (effect.diamond) {
+		const material = createEffectDiamondMaterial(effect.diamond, textures.slots);
+		copyMaterialPresentation(material, source);
+		material.userData.effect = effect;
+		material.color.setRGB(1, 1, 1);
+		material.opacity = 1;
+		material.vertexColors = false;
+		material.transparent = false;
+		material.alphaTest = 0.3333;
+		material.depthWrite = true;
+		return material;
+	}
+	if (effect.neon) {
+		const material = createEffectNeonMaterial(effect.neon, textures.slots);
+		copyMaterialPresentation(material, source);
+		material.userData.effect = effect;
+		material.color.setRGB(1, 1, 1);
+		material.vertexColors = false;
+		material.transparent = false;
+		material.alphaTest = 0;
+		material.depthWrite = true;
+		return material;
+	}
+
+	const material = createEffectMaterial(
+		effect,
+		textures.diffuse,
+		textures.orm,
+		textures.tint,
+		textures.slots.D1 ?? null,
+		textures.slots.D2 ?? null,
+		textures.slots,
+	);
+	const color = material.color.clone();
+	const opacity = material.opacity;
+	const blending = material.blending;
+	copyMaterialPresentation(material, source);
+	material.color.copy(color);
+	material.opacity = opacity;
+	material.blending = blending;
+	material.vertexColors = false;
+	material.transparent = true;
+	material.alphaTest = 0;
+	material.depthWrite = false;
+	return material;
+}
+
+function customFamily<T>(
+	key: string,
+	label: string,
+	read: (value: unknown) => T | null,
+	build: (config: T, textures: ResolvedMaterialTextures, source: Material) => Material,
+	options?: { selfSampling?: boolean | ((source: Material) => boolean); identity?: SourceIdentityMode },
+): CustomFamilySpec<T> {
+	return { key, label, read, build, ...options };
+}
+
+function selfSlots<T>(
+	key: string,
+	label: string,
+	read: (value: unknown) => T | null,
+	create: (config: T, slots: ResolvedMaterialTextures['slots']) => Material,
+	identity: SourceIdentityMode = 'basic',
+): CustomFamilySpec<T> {
+	return customFamily(key, label, read, (c, t) => create(c, t.slots), { selfSampling: true, identity });
+}
+
+const CUSTOM_FAMILIES: readonly CustomFamilySpec[] = [
+	selfSlots('gameplayGlass', 'GameplayGlass', readFurnitureGameplayGlass, createGameplayGlassMaterial, 'full'),
+	selfSlots('gameplayEye', 'GameplayEye', readFurnitureGameplayEye, createGameplayEyeMaterial, 'full'),
+	selfSlots('miscSurface', 'MiscSurface', readFurnitureMiscSurface, (c, slots) => {
+		const material = new MeshStandardMaterial();
+		applyMiscSurfaceShader(material, c, slots);
+		return material;
+	}, 'full'),
+	selfSlots('crystalPreview', 'CrystalPreview', readFurnitureCrystalPreview, createCrystalPreviewMaterial),
+	selfSlots('inkPreview', 'InkPreview', readFurnitureInkPreview, createInkPreviewMaterial),
+	customFamily('clothStaticCore', 'ClothStaticCore', readFurnitureClothStaticCore, (c, t, s) => createClothStaticCoreMaterial(c, t.slots, s), { selfSampling: true, identity: 'basic' }),
+	selfSlots('iceStatic', 'IceStatic', readFurnitureIceStatic, createIceStaticMaterial),
+	selfSlots('stainedGlassStatic', 'StainedGlassStatic', readFurnitureStainedGlassStatic, createStainedGlassStaticMaterial),
+	selfSlots('liquidVolumeStatic', 'LiquidVolumeStatic', readFurnitureLiquidVolumeStatic, createLiquidVolumeStaticMaterial),
+	customFamily('staticEffectCarrier', 'StaticEffectCarrier', readFurnitureStaticEffectCarrier, createStaticEffectCarrierMaterial, { identity: 'name' }),
+	selfSlots('ledSignPreview', 'LEDSign', readFurnitureLEDSignPreview, createLEDSignPreviewMaterial),
+	selfSlots('waterSmallProp', 'WaterSmallProp', readFurnitureWaterSmallProp, createWaterSmallPropMaterial),
+	selfSlots('nnclothUA2Preview', 'NNCloth UA2', readFurnitureNNClothUA2Preview, createNNClothUA2PreviewMaterial),
+	selfSlots('animalSimpleTrans', 'AnimalSimpleTrans', readFurnitureAnimalSimpleTrans, createAnimalSimpleTransMaterial),
+	selfSlots('animalMaskedCurrent', 'AnimalMasked', readFurnitureAnimalMaskedCurrent, createDeferredAnimalMaskedCurrentMaterial),
+	selfSlots('diamondBillboardCurrent', 'DiamondBillboard', readFurnitureDiamondBillboardCurrent, createDeferredDiamondBillboardCurrentMaterial),
+	selfSlots('sphereBillboardCurrent', 'SphereBillboard preview', readFurnitureSphereBillboardCurrent, createSphereBillboardCurrentMaterial),
+	selfSlots('sceneJewelCurrent', 'scene Jewel', readFurnitureSceneJewelCurrent, createDeferredSceneJewelCurrentMaterial),
+	selfSlots('absFxCurrent', 'ABS FX', readFurnitureABSFXCurrent, createDeferredABSFXCurrentMaterial),
+	selfSlots('intStaticMeshCurrent', 'IntStaticMesh', readFurnitureIntStaticMeshCurrent, createIntStaticMeshCurrentPreviewMaterial),
+	selfSlots('characterJewel', 'CharacterJewel', readFurnitureCharacterJewel, createDeferredCharacterJewelPreviewMaterial),
+	customFamily('editorPreview', 'editor material preview', readEditorMaterialPreview, (c, t, s) => createEditorMaterialPreview(c, t.slots, s)),
+	customFamily('nnclothPreview', 'NNCloth editor preview', readNNClothPreview, (c, t, s) => createNNClothPreviewMaterial(c, t.slots, s)),
+	selfSlots('parallaxCard', 'ParallaxCard', readFurnitureParallaxCard, createDeferredParallaxCardPreviewMaterial, 'side'),
+	customFamily('translucentCrystal', 'TranslucentCrystal', readFurnitureTranslucentCrystal, (c, t) => createDeferredTranslucentCrystalPreviewMaterial(c, t.slots), { identity: 'side' }),
+	customFamily('fxPbr', 'FXPBR', readFurnitureFXPBR, (c, t, s) => {
+		if (!(s instanceof MeshStandardMaterial)) throw new Error(`[ModelManager] ${s.name}: FXPBR requires source Standard material`);
+
+		const material = createFXPBRMaterial(c, t.diffuse, t.normal, t.orm, s);
+		copyMaterialPresentation(material, s);
+		material.color.setRGB(1, 1, 1);
+		material.transparent = false;
+		material.depthWrite = true;
+		material.opacity = 1;
+		material.alphaTest = 0;
+		return material;
+	}),
+	customFamily('lightmassCurrent', 'current Lightmass', readLightmassCurrent, (c, t, s) => {
+		if (!t.diffuse || !t.normal || !t.orm || !(s instanceof MeshStandardMaterial)) {
+			throw new Error(`[ModelManager] ${s.name}: current Lightmass requires actual D/N/O and Standard material`);
+		}
+
+		return createLightmassCurrentMaterial(c, t.diffuse, t.normal, t.orm, s);
+	}),
+	customFamily('lightmassBody', 'LightmassBody', readLightmassBody, (c, t, s) => {
+		if (!t.diffuse || !t.normal || !t.orm || !(s instanceof MeshStandardMaterial)) {
+			throw new Error(`[ModelManager] ${s.name}: LightmassBody requires D/N/O and original Standard material`);
+		}
+
+		return createLightmassBodyMaterial(c, t.diffuse, t.normal, t.orm, s);
+	}),
+	customFamily('parallaxStar', 'ParallaxStar', readFurnitureParallaxStar, (c, t, s) => {
+		const material = createParallaxStarMaterial(c, t.slots);
+		copyMaterialPresentation(material, s);
+		material.color.setRGB(1, 1, 1);
+		material.opacity = 1;
+		material.transparent = true;
+		material.depthWrite = false;
+		material.alphaTest = 0;
+		return material;
+	}),
+	customFamily('jewel', 'jewel', readFurnitureJewel, (c, t, s) => {
+		const material = createJewelMaterial(c, t.slots);
+		copyMaterialPresentation(material, s);
+		material.color.setRGB(1, 1, 1);
+		material.opacity = 1;
+		material.transparent = c.blend === 'translucent';
+		material.depthWrite = !material.transparent;
+		material.alphaTest = c.blend === 'masked' ? c.alphaCutoff : 0;
+		return material;
+	}),
+	customFamily('layered', 'layered material', readFurnitureLayered, (c, t, s) => createLayeredMaterial(c, t.slots, s)),
+	customFamily('cloth', 'Cloth', readFurnitureCloth, (c, t, s) => createClothMaterial(c, t.diffuse, t.normal, t.orm, t.tint, s)),
+	customFamily('mirror', 'Mirror', readFurnitureMirror, (c, t, s) => {
+		const material = createMirrorMaterial(c, t.slots, s);
+		copyMaterialPresentation(material, s);
+		material.userData.mirror = c;
+		material.color.setRGB(1, 1, 1);
+		material.opacity = 1;
+		material.alphaTest = 0;
+		material.transparent = true;
+		material.depthWrite = false;
+		material.forceSinglePass = true;
+		return material;
+	}),
+	customFamily('longFeather', 'LongFeather', readFurnitureLongFeather, (c, t, s) => {
+		if (readTextureInputs(s.userData)?.N?.normalEncoding !== 'native-rg') {
+			throw new Error(`[ModelManager] ${s.name}: LongFeather requires preserved native RG transport`);
+		}
+
+		return createLongFeatherMaterial(c, t.slots, s);
+	}),
+	customFamily('translucentLace', 'translucent lace', readFurnitureTranslucentLace, (c, t, s) => {
+		if (!t.diffuse || !t.normal || !t.tint) throw new Error(`[ModelManager] ${s.name}: translucent lace requires native D/N/T`);
+
+		const inputs = readTextureInputs(s.userData);
+		if (inputs?.N?.normalEncoding !== 'native-rg' || inputs?.T?.normalEncoding !== 'native-rg') {
+			throw new Error(`[ModelManager] ${s.name}: translucent lace requires preserved native R/G transport`);
+		}
+
+		const signs = translucentLaceNormalSigns(s);
+		return createTranslucentLaceMaterial(
+			c,
+			{
+				albedo: t.diffuse,
+				normal: t.normal,
+				detailNormal: t.tint,
+				normalSigns: signs,
+				detailNormalSigns: signs,
+			},
+			s,
+		);
+	}),
+	customFamily('foam', 'Foam', readFurnitureFoam, (c, t, s) => {
+		const material = createFoamMaterial(c, t.diffuse, t.normal, t.orm, t.tint);
+		copyMaterialPresentation(material, s);
+		material.color.setRGB(1, 1, 1);
+		material.opacity = 1;
+		material.vertexColors = false;
+		material.transparent = c.mode === 'surface';
+		material.depthWrite = c.mode !== 'surface';
+		material.alphaTest = c.mode === 'surface' ? 0 : c.cutoff;
+		if (material instanceof MeshStandardMaterial) {
+			material.emissive.setRGB(...c.emission);
+			material.emissiveIntensity = 1;
+			material.emissiveMap = null;
+		}
+
+		return material;
+	}),
+	customFamily('scene', 'Scene', readFurnitureScene, (c, t, s) => {
+		if (!t.diffuse || !t.normal || !t.orm) throw new Error(`[ModelManager] ${s.name}: captured scene core requires D/N/O textures`);
+
+		return createSceneMaterial(c, t.diffuse, t.normal, t.orm, s, t.tint, t.slots.N1 ?? null, t.slots);
+	}),
+	customFamily('effect', 'Effect', readFurnitureEffect, buildEffectMaterial, {
+		selfSampling: (s) => Boolean(s.userData.effect?.bubble?.native),
+	}),
+	customFamily('foliage', 'Foliage', readFurnitureFoliage, (c, t, s) => {
+		if (!t.diffuse || !t.orm) throw new Error(`[ModelManager] ${s.name}: Foliage requires D/O inputs`);
+
+		const material = createFoliageMaterial(
+			c,
+			t.diffuse,
+			t.normal,
+			t.orm,
+			t.tint,
+			t.slots.S ?? null,
+			{
+				glow: t.slots.B ?? null,
+				glowMask: t.slots.M ?? null,
+				normalEncoding: readTextureInputs(s.userData)?.N?.normalEncoding,
+			},
+		);
+		const opacity = material.opacity;
+		const alphaTest = material.alphaTest;
+		copyMaterialPresentation(material, s);
+		material.color.setRGB(1, 1, 1);
+		material.vertexColors = false;
+		material.side = DoubleSide;
+		material.transparent = false;
+		material.opacity = opacity;
+		material.alphaTest = alphaTest;
+		material.depthWrite = true;
+		material.emissiveMap = null;
+		return material;
+	}),
+	customFamily('water', 'Water', readFurnitureWater, (c, t, s) => {
+		const glintDetail = readFurnitureWaterGlintDetail(s.userData.waterGlintDetail);
+		if (s.userData.waterGlintDetail && (!glintDetail || c.core !== 'glint')) {
+			throw new Error(`[ModelManager] ${s.name}: invalid WaterGlintDetail contract`);
+		}
+
+		const material = createWaterMaterial(
+			c,
+			t.diffuse,
+			t.normal,
+			s,
+			glintDetail ? null : t.orm,
+			glintDetail ? null : t.tint,
+			t.slots.D1 ?? null,
+			t.slots.N1 ?? null,
+		);
+		if (glintDetail) applyWaterGlintDetail(material, glintDetail, t.slots);
+		return material;
+	}, {
+		selfSampling: (s) => Boolean(s.userData.waterGlintDetail),
+	}),
+	customFamily('glass', 'Glass', readFurnitureGlass, (c, t, s) => {
+		const material = createGlassMaterial(c, t.diffuse, t.orm);
+		copyMaterialPresentation(material, s, material.premultipliedAlpha || s.premultipliedAlpha);
+		material.color.setRGB(...c.color);
+		material.opacity = Math.max(0, Math.min(1, c.opacity));
+		material.transparent = c.colorMode !== 'stained-home-opaque';
+		material.depthWrite = isOpaqueEquivalentGlass(c);
+		material.forceSinglePass = c.colorMode === 'stained-home-opaque';
+		return material;
+	}),
+];
+
+function hasCustomProfile(source: Material): boolean {
+	return (
+		CUSTOM_FAMILIES.some((family) => source.userData[family.key] !== undefined) ||
+		EXTRA_PROFILE_KEYS.some((key) => source.userData[key] !== undefined)
+	);
+}
+
+function usesSelfSampling(source: Material): boolean {
+	if (source.userData.waterGlintDetail) return true;
+	return CUSTOM_FAMILIES.some((family) => {
+		if (!source.userData[family.key]) return false;
+		return typeof family.selfSampling === 'function' ? family.selfSampling(source) : Boolean(family.selfSampling);
+	});
+}
+
+function buildCustomMaterial(textures: ResolvedMaterialTextures, source: Material): Material | null {
+	for (const family of CUSTOM_FAMILIES) {
+		const raw = source.userData[family.key];
+		if (!raw) continue;
+
+		const config = family.read(raw);
+		if (!config) throw new Error(`[ModelManager] ${source.name}: invalid ${family.label} contract`);
+
+		const material = family.build(config, textures, source);
+		return applyIdentity(material, source, family.key, config, family.identity ?? 'none');
+	}
+
+	return null;
+}
+
 /** Bind material-owned samplers before selecting the native shader. */
 function createModelMaterial(textures: ResolvedMaterialTextures, source: Material): Material {
-	// These families create their own sampler clones from the decoded role textures.
-	if (
-		source.userData.gameplayGlass ||
-		source.userData.gameplayEye ||
-		source.userData.miscSurface ||
-		source.userData.clothStaticCore ||
-		source.userData.iceStatic ||
-		source.userData.stainedGlassStatic ||
-		source.userData.effect?.bubble?.native ||
-		source.userData.liquidVolumeStatic ||
-		source.userData.animalMaskedCurrent ||
-		source.userData.diamondBillboardCurrent ||
-		source.userData.crystalPreview ||
-		source.userData.inkPreview ||
-		source.userData.waterGlintDetail ||
-		source.userData.ledSignPreview ||
-		source.userData.waterSmallProp ||
-		source.userData.nnclothUA2Preview ||
-		source.userData.opalPreview ||
-		source.userData.animalSimpleTrans ||
-		source.userData.cabinetStatic ||
-		source.userData.parallaxCard ||
-		source.userData.characterJewel ||
-		source.userData.intStaticMeshCurrent ||
-		source.userData.sceneJewelCurrent ||
-		source.userData.sphereBillboardCurrent ||
-		source.userData.absFxCurrent
-	) return createModelMaterialFromInputs(textures, source);
+	if (usesSelfSampling(source)) return createModelMaterialFromInputs(textures, source);
 
 	const inputs = readTextureInputs(source.userData);
 	const owned: Texture[] = [];
@@ -448,641 +803,11 @@ function createModelMaterial(textures: ResolvedMaterialTextures, source: Materia
 	}
 }
 
-function readLightmassBody(value: unknown): LightmassBody | null {
-	if (!value || typeof value !== 'object') return null;
-
-	const c = value as LightmassBody;
-	if (c.family !== 'lightmass-body' || c.version !== 1) return null;
-
-	for (const key of [
-		'diffuseOcc',
-		'specOcc',
-		'roughBias',
-		'materialAO',
-		'uvScale',
-		'normalUvScale',
-		'normalIntensity',
-	] as const) {
-		if (!Number.isFinite(c[key])) return null;
-	}
-
-	for (const [key, size] of [
-		['tint', 3],
-		['occColor', 3],
-		['primitive33', 4],
-		['ao', 2],
-		['roughness', 2],
-		['metalness', 2],
-	] as const) {
-		if (!Array.isArray(c[key]) || c[key].length !== size || !c[key].every(Number.isFinite)) return null;
-	}
-
-	if (
-		![c.srgb, c.mipmaps].every(
-			(values) =>
-				Array.isArray(values) &&
-				values.length === 3 &&
-				values.every((item) => typeof item === 'boolean'),
-		)
-	) return null;
-
-	return c;
-}
-
-function applySourceIdentity(material: Material, source: Material): Material {
-	material.name = source.name;
-	material.userData = { ...source.userData, ...material.userData };
-	material.visible = source.visible;
-	material.depthTest = source.depthTest;
-	material.colorWrite = source.colorWrite;
-	material.toneMapped = source.toneMapped;
-	return material;
-}
-
 function createModelMaterialFromInputs(textures: ResolvedMaterialTextures, source: Material): Material {
-	const gameplayGlass = readFurnitureGameplayGlass(source.userData.gameplayGlass);
-	if (source.userData.gameplayGlass && !gameplayGlass) throw new Error(`[ModelManager] ${source.name}: invalid GameplayGlass contract`);
-	if (gameplayGlass) return applySourceIdentity(createGameplayGlassMaterial(gameplayGlass, textures.slots), source);
+	const custom = buildCustomMaterial(textures, source);
+	if (custom) return custom;
 
-	const gameplayEye = readFurnitureGameplayEye(source.userData.gameplayEye);
-	if (source.userData.gameplayEye && !gameplayEye) throw new Error(`[ModelManager] ${source.name}: invalid GameplayEye contract`);
-	if (gameplayEye) return applySourceIdentity(createGameplayEyeMaterial(gameplayEye, textures.slots), source);
-
-	const miscSurface = readFurnitureMiscSurface(source.userData.miscSurface);
-	if (source.userData.miscSurface && !miscSurface) throw new Error(`[ModelManager] ${source.name}: invalid MiscSurface contract`);
-	if (miscSurface) {
-		const material = new MeshStandardMaterial();
-		applyMiscSurfaceShader(material, miscSurface, textures.slots);
-		return applySourceIdentity(material, source);
-	}
-
-	const crystalPreview = readFurnitureCrystalPreview(source.userData.crystalPreview);
-	if (source.userData.crystalPreview && !crystalPreview) throw new Error(`[ModelManager] ${source.name}: invalid CrystalPreview contract`);
-
-	if (crystalPreview) {
-		const material = createCrystalPreviewMaterial(crystalPreview, textures.slots);
-		material.name = source.name;
-		material.userData = { ...source.userData, crystalPreview };
-		material.visible = source.visible;
-		material.toneMapped = source.toneMapped;
-		return material;
-	}
-
-	const inkPreview = readFurnitureInkPreview(source.userData.inkPreview);
-	if (source.userData.inkPreview && !inkPreview) throw new Error(`[ModelManager] ${source.name}: invalid InkPreview contract`);
-
-	if (inkPreview) {
-		const material = createInkPreviewMaterial(inkPreview, textures.slots);
-		material.name = source.name;
-		material.userData = { ...source.userData, inkPreview };
-		material.visible = source.visible;
-		material.toneMapped = source.toneMapped;
-		return material;
-	}
-
-	const clothStatic = readFurnitureClothStaticCore(source.userData.clothStaticCore);
-	if (source.userData.clothStaticCore && !clothStatic) throw new Error(`[ModelManager] ${source.name}: invalid ClothStaticCore contract`);
-
-	if (clothStatic) {
-		const material = createClothStaticCoreMaterial(clothStatic, textures.slots, source);
-		material.name = source.name;
-		material.userData = { ...source.userData, ...material.userData, clothStaticCore: clothStatic };
-		material.visible = source.visible;
-		material.toneMapped = source.toneMapped;
-		return material;
-	}
-
-	const liquid = readFurnitureLiquidVolumeStatic(source.userData.liquidVolumeStatic);
-	const ice = readFurnitureIceStatic(source.userData.iceStatic);
-	const stainedGlass = readFurnitureStainedGlassStatic(source.userData.stainedGlassStatic);
-	if (source.userData.iceStatic && !ice) throw new Error(`[ModelManager] ${source.name}: invalid IceStatic contract`);
-	if (source.userData.stainedGlassStatic && !stainedGlass) throw new Error(`[ModelManager] ${source.name}: invalid StainedGlassStatic contract`);
-
-	if (ice || stainedGlass) {
-		const material = ice
-			? createIceStaticMaterial(ice, textures.slots)
-			: createStainedGlassStaticMaterial(stainedGlass!, textures.slots);
-		material.name = source.name;
-		material.userData = { ...source.userData, ...material.userData };
-		material.visible = source.visible;
-		material.toneMapped = source.toneMapped;
-		return material;
-	}
-
-	if (source.userData.liquidVolumeStatic && !liquid) throw new Error(`[ModelManager] ${source.name}: invalid LiquidVolumeStatic contract`);
-
-	if (liquid) {
-		const material = createLiquidVolumeStaticMaterial(liquid, textures.slots);
-		material.name = source.name;
-		material.userData = { ...source.userData, ...material.userData, liquidVolumeStatic: liquid };
-		material.visible = source.visible;
-		material.toneMapped = source.toneMapped;
-		return material;
-	}
-
-	const staticCarrier = readFurnitureStaticEffectCarrier(source.userData.staticEffectCarrier);
-	if (source.userData.staticEffectCarrier && !staticCarrier) throw new Error(`[ModelManager] ${source.name}: invalid StaticEffectCarrier contract`);
-
-	if (staticCarrier) {
-		const material = createStaticEffectCarrierMaterial(staticCarrier);
-		material.name = source.name;
-		material.userData = { ...source.userData, staticEffectCarrier: staticCarrier };
-		return material;
-	}
-
-	const ledSignPreview = readFurnitureLEDSignPreview(source.userData.ledSignPreview);
-	if (source.userData.ledSignPreview && !ledSignPreview) throw new Error(`[ModelManager] ${source.name}: invalid LEDSign contract`);
-
-	if (ledSignPreview) {
-		const material = createLEDSignPreviewMaterial(ledSignPreview, textures.slots);
-		material.name = source.name;
-		material.userData = { ...source.userData, ledSignPreview };
-		material.visible = source.visible;
-		material.toneMapped = source.toneMapped;
-		return material;
-	}
-
-	const waterSmallProp = readFurnitureWaterSmallProp(source.userData.waterSmallProp);
-	if (source.userData.waterSmallProp && !waterSmallProp) throw new Error(`[ModelManager] ${source.name}: invalid WaterSmallProp contract`);
-
-	if (waterSmallProp) {
-		const material = createWaterSmallPropMaterial(waterSmallProp, textures.slots);
-		material.name = source.name;
-		material.userData = { ...source.userData, waterSmallProp };
-		material.visible = source.visible;
-		material.toneMapped = source.toneMapped;
-		return material;
-	}
-
-	const ua2 = readFurnitureNNClothUA2Preview(source.userData.nnclothUA2Preview);
-	if (source.userData.nnclothUA2Preview && !ua2) throw new Error(`[ModelManager] ${source.name}: invalid NNCloth UA2 contract`);
-
-	if (ua2) {
-		const material = createNNClothUA2PreviewMaterial(ua2, textures.slots);
-		material.name = source.name;
-		material.userData = { ...source.userData, nnclothUA2Preview: ua2 };
-		material.visible = source.visible;
-		material.toneMapped = source.toneMapped;
-		return material;
-	}
-
-	const opal = readFurnitureOpalPreview(source.userData.opalPreview);
-	if (source.userData.opalPreview && !opal) throw new Error(`[ModelManager] ${source.name}: invalid Opal14 contract`);
-
-	if (opal) {
-		const material = createOpalPreviewMaterial(opal, textures.slots);
-		material.name = source.name;
-		material.userData = { ...source.userData, opalPreview: opal };
-		material.visible = source.visible;
-		material.toneMapped = source.toneMapped;
-		return material;
-	}
-
-	const animal = readFurnitureAnimalSimpleTrans(source.userData.animalSimpleTrans);
-	if (source.userData.animalSimpleTrans && !animal) throw new Error(`[ModelManager] ${source.name}: invalid AnimalSimpleTrans contract`);
-
-	if (animal) {
-		const material = createAnimalSimpleTransMaterial(animal, textures.slots);
-		material.name = source.name;
-		material.userData = { ...source.userData, animalSimpleTrans: animal };
-		material.visible = source.visible;
-		material.toneMapped = source.toneMapped;
-		return material;
-	}
-
-	const animalMasked = readFurnitureAnimalMaskedCurrent(source.userData.animalMaskedCurrent);
-	if (source.userData.animalMaskedCurrent && !animalMasked) throw new Error(`[ModelManager] ${source.name}: invalid AnimalMasked contract`);
-
-	if (animalMasked) {
-		const material = createDeferredAnimalMaskedCurrentMaterial(animalMasked, textures.slots);
-		material.name = source.name;
-		material.userData = { ...source.userData, ...material.userData };
-		material.visible = source.visible;
-		material.toneMapped = source.toneMapped;
-		return material;
-	}
-
-	const diamond = readFurnitureDiamondBillboardCurrent(source.userData.diamondBillboardCurrent);
-	if (source.userData.diamondBillboardCurrent && !diamond) throw new Error(`[ModelManager] ${source.name}: invalid DiamondBillboard contract`);
-
-	if (diamond) {
-		const material = createDeferredDiamondBillboardCurrentMaterial(diamond, textures.slots);
-		material.name = source.name;
-		material.userData = { ...source.userData, ...material.userData };
-		material.visible = source.visible;
-		material.toneMapped = source.toneMapped;
-		return material;
-	}
-
-	const sphere = readFurnitureSphereBillboardCurrent(source.userData.sphereBillboardCurrent);
-	if (source.userData.sphereBillboardCurrent && !sphere) throw new Error(`[ModelManager] ${source.name}: invalid SphereBillboard preview contract`);
-
-	if (sphere) {
-		const material = createSphereBillboardCurrentMaterial(sphere, textures.slots);
-		material.name = source.name;
-		material.userData = { ...source.userData, ...material.userData };
-		material.visible = source.visible;
-		material.toneMapped = source.toneMapped;
-		return material;
-	}
-
-	const sceneJewel = readFurnitureSceneJewelCurrent(source.userData.sceneJewelCurrent);
-	if (source.userData.sceneJewelCurrent && !sceneJewel) throw new Error(`[ModelManager] ${source.name}: invalid scene Jewel contract`);
-
-	if (sceneJewel) {
-		const material = createDeferredSceneJewelCurrentMaterial(sceneJewel, textures.slots);
-		material.name = source.name;
-		material.userData = { ...source.userData, sceneJewelCurrent: sceneJewel };
-		material.visible = source.visible;
-		material.toneMapped = source.toneMapped;
-		return material;
-	}
-
-	const absFx = readFurnitureABSFXCurrent(source.userData.absFxCurrent);
-	if (source.userData.absFxCurrent && !absFx) throw new Error(`[ModelManager] ${source.name}: invalid ABS FX contract`);
-
-	if (absFx) {
-		const material = createDeferredABSFXCurrentMaterial(absFx, textures.slots);
-		material.name = source.name;
-		material.userData = { ...source.userData, absFxCurrent: absFx };
-		material.visible = source.visible;
-		material.toneMapped = source.toneMapped;
-		return material;
-	}
-
-	const intStatic = readFurnitureIntStaticMeshCurrent(source.userData.intStaticMeshCurrent);
-	if (source.userData.intStaticMeshCurrent && !intStatic) throw new Error(`[ModelManager] ${source.name}: invalid IntStaticMesh contract`);
-
-	if (intStatic) {
-		const material = createDeferredIntStaticMeshCurrentMaterial(intStatic, textures.slots);
-		material.name = source.name;
-		material.userData = { ...source.userData, intStaticMeshCurrent: intStatic };
-		material.visible = source.visible;
-		material.toneMapped = source.toneMapped;
-		return material;
-	}
-
-	const character = readFurnitureCharacterJewel(source.userData.characterJewel);
-	if (source.userData.characterJewel && !character) throw new Error(`[ModelManager] ${source.name}: invalid CharacterJewel contract`);
-
-	if (character) {
-		const material = createDeferredCharacterJewelPreviewMaterial(character, textures.slots);
-		material.name = source.name;
-		material.userData = { ...source.userData, characterJewel: character };
-		material.visible = source.visible;
-		material.toneMapped = source.toneMapped;
-		return material;
-	}
-
-	const editorPreview = readEditorMaterialPreview(source.userData.editorPreview);
-	if (source.userData.editorPreview && !editorPreview) throw new Error(`[ModelManager] ${source.name}: invalid editor material preview`);
-	if (editorPreview) return createEditorMaterialPreview(editorPreview, textures.slots, source);
-
-	const nnPreview = readNNClothPreview(source.userData.nnclothPreview);
-	if (source.userData.nnclothPreview && !nnPreview) throw new Error(`[ModelManager] ${source.name}: invalid NNCloth editor preview`);
-	if (nnPreview) return createNNClothPreviewMaterial(nnPreview, textures.slots, source);
-
-	const cabinet = readFurnitureCabinetStatic(source.userData.cabinetStatic);
-	if (source.userData.cabinetStatic && !cabinet) throw new Error(`[ModelManager] ${source.name}: invalid CabinetStatic contract`);
-
-	if (cabinet) {
-		const inputs = readTextureInputs(source.userData);
-		for (const [role, texture] of Object.entries(cabinet.textures)) {
-			if (
-				texture.encoding === 'native-rg' &&
-				inputs?.[role as TextureSlot]?.normalEncoding !== 'native-rg'
-			) throw new Error(`[ModelManager] ${source.name}: CabinetStatic ${role} requires preserved native RG transport`);
-		}
-
-		return createCabinetStaticMaterial(cabinet, textures.slots, source);
-	}
-
-	const card = readFurnitureParallaxCard(source.userData.parallaxCard);
-	if (source.userData.parallaxCard && !card) throw new Error(`[ModelManager] ${source.name}: invalid ParallaxCard contract`);
-
-	if (card) {
-		const material = createDeferredParallaxCardPreviewMaterial(card, textures.slots);
-		material.name = source.name;
-		material.userData = { ...source.userData, parallaxCard: card };
-		material.side = source.side;
-		material.visible = source.visible;
-		material.depthTest = source.depthTest;
-		material.colorWrite = source.colorWrite;
-		material.toneMapped = source.toneMapped;
-		return material;
-	}
-
-	const crystal = readFurnitureTranslucentCrystal(source.userData.translucentCrystal);
-	if (source.userData.translucentCrystal && !crystal) throw new Error(`[ModelManager] ${source.name}: invalid TranslucentCrystal contract`);
-
-	if (crystal) {
-		const material = createDeferredTranslucentCrystalPreviewMaterial(crystal, textures.slots);
-		// Source identity/side/proof table survive material replacement. Native blend
-		// and coverage are owned by the Crystal factory, not legacy presentation.
-		material.name = source.name;
-		material.userData = { ...source.userData, translucentCrystal: crystal };
-		material.side = source.side;
-		material.visible = source.visible;
-		material.depthTest = source.depthTest;
-		material.colorWrite = source.colorWrite;
-		material.toneMapped = source.toneMapped;
-		return material;
-	}
-
-	const fxPbr = readFurnitureFXPBR(source.userData.fxPbr);
-	if (source.userData.fxPbr && !fxPbr) throw new Error(`[ModelManager] ${source.name}: invalid FXPBR contract`);
-
-	if (fxPbr) {
-		if (!(source instanceof MeshStandardMaterial)) throw new Error(`[ModelManager] ${source.name}: FXPBR requires source Standard material`);
-
-		const material = createFXPBRMaterial(fxPbr, textures.diffuse, textures.normal, textures.orm, source);
-		copyMaterialPresentation(material, source);
-		material.color.setRGB(1, 1, 1);
-		material.transparent = false;
-		material.depthWrite = true;
-		material.opacity = 1;
-		material.alphaTest = 0;
-		return material;
-	}
-
-	const currentBody = readLightmassCurrent(source.userData.lightmassCurrent);
-	if (source.userData.lightmassCurrent && !currentBody) throw new Error(`[ModelManager] ${source.name}: invalid current Lightmass contract`);
-
-	if (currentBody) {
-		if (
-			!textures.diffuse ||
-			!textures.normal ||
-			!textures.orm ||
-			!(source instanceof MeshStandardMaterial)
-		) throw new Error(`[ModelManager] ${source.name}: current Lightmass requires actual D/N/O and Standard material`);
-
-		return createLightmassCurrentMaterial(currentBody, textures.diffuse, textures.normal, textures.orm, source);
-	}
-
-	const body = readLightmassBody(source.userData.lightmassBody);
-	if (source.userData.lightmassBody && !body) throw new Error(`[ModelManager] ${source.name}: invalid LightmassBody contract`);
-
-	if (body) {
-		if (
-			!textures.diffuse ||
-			!textures.normal ||
-			!textures.orm ||
-			!(source instanceof MeshStandardMaterial)
-		) throw new Error(`[ModelManager] ${source.name}: LightmassBody requires D/N/O and original Standard material`);
-
-		return createLightmassBodyMaterial(body, textures.diffuse, textures.normal, textures.orm, source);
-	}
-
-	const parallax = readFurnitureParallaxStar(source.userData.parallaxStar);
-	if (source.userData.parallaxStar && !parallax) throw new Error(`[ModelManager] ${source.name}: invalid ParallaxStar contract`);
-
-	if (parallax) {
-		const material = createParallaxStarMaterial(parallax, textures.slots);
-		copyMaterialPresentation(material, source);
-		material.color.setRGB(1, 1, 1);
-		material.opacity = 1;
-		material.transparent = true;
-		material.depthWrite = false;
-		material.alphaTest = 0;
-		return material;
-	}
-
-	const jewel = readFurnitureJewel(source.userData.jewel);
-	if (source.userData.jewel && !jewel) throw new Error(`[ModelManager] ${source.name}: invalid jewel contract`);
-
-	if (jewel) {
-		const material = createJewelMaterial(jewel, textures.slots);
-		copyMaterialPresentation(material, source);
-		material.color.setRGB(1, 1, 1);
-		material.opacity = 1;
-		material.transparent = jewel.blend === 'translucent';
-		material.depthWrite = !material.transparent;
-		material.alphaTest = jewel.blend === 'masked' ? jewel.alphaCutoff : 0;
-		return material;
-	}
-
-	const layered = readFurnitureLayered(source.userData.layered);
-	if (source.userData.layered && !layered) throw new Error(`[ModelManager] ${source.name}: invalid layered material contract`);
-	if (layered) return createLayeredMaterial(layered, textures.slots, source);
-
-	const cloth = readFurnitureCloth(source.userData.cloth);
-	if (source.userData.cloth && !cloth) throw new Error(`[ModelManager] ${source.name}: invalid Cloth contract`);
-	if (cloth) return createClothMaterial(cloth, textures.diffuse, textures.normal, textures.orm, textures.tint, source);
-
-	const mirror = readFurnitureMirror(source.userData.mirror);
-	if (source.userData.mirror && !mirror) throw new Error(`[ModelManager] ${source.name}: invalid Mirror contract`);
-
-	if (mirror) {
-		const material = createMirrorMaterial(mirror, textures.slots, source);
-		copyMaterialPresentation(material, source);
-		return material;
-	}
-
-	const feather = readFurnitureLongFeather(source.userData.longFeather);
-	if (source.userData.longFeather && !feather) throw new Error(`[ModelManager] ${source.name}: invalid LongFeather contract`);
-
-	if (feather) {
-		if (readTextureInputs(source.userData)?.N?.normalEncoding !== 'native-rg') throw new Error(
-			`[ModelManager] ${source.name}: LongFeather requires preserved native RG transport`,
-		);
-
-		return createLongFeatherMaterial(feather, textures.slots, source);
-	}
-
-	const lace = readFurnitureTranslucentLace(source.userData.translucentLace);
-	if (source.userData.translucentLace && !lace) throw new Error(`[ModelManager] ${source.name}: invalid translucent lace contract`);
-
-	if (lace) {
-		if (!textures.diffuse || !textures.normal || !textures.tint) throw new Error(`[ModelManager] ${source.name}: translucent lace requires native D/N/T`);
-
-		const inputs = readTextureInputs(source.userData);
-		if (inputs?.N?.normalEncoding !== 'native-rg' || inputs?.T?.normalEncoding !== 'native-rg') throw new Error(
-			`[ModelManager] ${source.name}: translucent lace requires preserved native R/G transport`,
-		);
-
-		const signs = translucentLaceNormalSigns(source);
-		return createTranslucentLaceMaterial(
-			lace,
-			{
-				albedo: textures.diffuse,
-				normal: textures.normal,
-				detailNormal: textures.tint,
-				normalSigns: signs,
-				detailNormalSigns: signs,
-			},
-			source,
-		);
-	}
-
-	const foam = readFurnitureFoam(source.userData.foam);
-	if (source.userData.foam && !foam) throw new Error(`[ModelManager] ${source.name}: invalid Foam contract`);
-
-	if (foam) {
-		const material = createFoamMaterial(foam, textures.diffuse, textures.normal, textures.orm, textures.tint);
-		copyMaterialPresentation(material, source);
-		material.color.setRGB(1, 1, 1);
-		material.opacity = 1;
-		material.vertexColors = false;
-		material.transparent = foam.mode === 'surface';
-		material.depthWrite = foam.mode !== 'surface';
-		material.alphaTest = foam.mode === 'surface' ? 0 : foam.cutoff;
-		if (material instanceof MeshStandardMaterial) {
-			material.emissive.setRGB(...foam.emission);
-			material.emissiveIntensity = 1;
-			material.emissiveMap = null;
-		}
-
-		return material;
-	}
-
-	const scene = readFurnitureScene(source.userData.scene);
-	if (source.userData.scene && !scene) throw new Error(`[ModelManager] ${source.name}: invalid Scene contract`);
-
-	if (scene) {
-		if (!textures.diffuse || !textures.normal || !textures.orm) throw new Error(`[ModelManager] ${source.name}: captured scene core requires D/N/O textures`);
-
-		return createSceneMaterial(scene, textures.diffuse, textures.normal, textures.orm, source, textures.tint, textures.slots.N1 ?? null, textures.slots);
-	}
-
-	const effect = readFurnitureEffect(source.userData.effect);
-	if (source.userData.effect && !effect) throw new Error(`[ModelManager] ${source.name}: invalid Effect contract`);
-
-	if (effect) {
-		if (effect.dripping) {
-			const material = createEffectDrippingMaterial(effect.dripping, textures.slots);
-			copyMaterialPresentation(material, source);
-			material.color.setRGB(1, 1, 1);
-			material.opacity = 1;
-			material.transparent = true;
-			material.alphaTest = 0;
-			material.depthWrite = false;
-			material.forceSinglePass = true;
-			return material;
-		}
-		if (effect.fakePbr) {
-			const material = new MeshBasicMaterial();
-			copyMaterialPresentation(material, source);
-			material.color.setRGB(...effect.fakePbr.color);
-			material.opacity = 1;
-			material.transparent = false;
-			material.alphaTest = 0;
-			material.depthWrite = true;
-			return material;
-		}
-		if (effect.diamond) {
-			const material = createEffectDiamondMaterial(effect.diamond, textures.slots);
-			copyMaterialPresentation(material, source);
-			material.userData.effect = effect;
-			material.color.setRGB(1, 1, 1);
-			material.opacity = 1;
-			material.vertexColors = false;
-			material.transparent = false;
-			material.alphaTest = 0.3333;
-			material.depthWrite = true;
-			return material;
-		}
-		if (effect.neon) {
-			const material = createEffectNeonMaterial(effect.neon, textures.slots);
-			copyMaterialPresentation(material, source);
-			material.userData.effect = effect;
-			material.color.setRGB(1, 1, 1);
-			material.vertexColors = false;
-			material.transparent = false;
-			material.alphaTest = 0;
-			material.depthWrite = true;
-			return material;
-		}
-		const material = createEffectMaterial(
-			effect,
-			textures.diffuse,
-			textures.orm,
-			textures.tint,
-			textures.slots.D1 ?? null,
-			textures.slots.D2 ?? null,
-			textures.slots,
-		);
-		const color = material.color.clone();
-		const opacity = material.opacity;
-		const blending = material.blending;
-		copyMaterialPresentation(material, source);
-		material.color.copy(color);
-		material.opacity = opacity;
-		material.blending = blending;
-		material.vertexColors = false;
-		material.transparent = true;
-		material.alphaTest = 0;
-		material.depthWrite = false;
-		return material;
-	}
-
-	const foliage = readFurnitureFoliage(source.userData.foliage);
-	if (source.userData.foliage && !foliage) throw new Error(`[ModelManager] ${source.name}: invalid Foliage contract`);
-	if (foliage && (!textures.diffuse || !textures.orm)) throw new Error(`[ModelManager] ${source.name}: Foliage requires D/O inputs`);
-
-	if (foliage && textures.diffuse && textures.orm) {
-		const material = createFoliageMaterial(
-			foliage,
-			textures.diffuse,
-			textures.normal,
-			textures.orm,
-			textures.tint,
-			textures.slots.S ?? null,
-			{
-				glow: textures.slots.B ?? null,
-				glowMask: textures.slots.M ?? null,
-				normalEncoding: readTextureInputs(source.userData)?.N?.normalEncoding,
-			},
-		);
-		const opacity = material.opacity;
-		const alphaTest = material.alphaTest;
-		copyMaterialPresentation(material, source);
-		material.color.setRGB(1, 1, 1);
-		material.vertexColors = false;
-		material.side = DoubleSide;
-		material.transparent = false;
-		material.opacity = opacity;
-		material.alphaTest = alphaTest;
-		material.depthWrite = true;
-		material.emissiveMap = null;
-		return material;
-	}
-
-	const water = readFurnitureWater(source.userData.water);
-	if (source.userData.water && !water) throw new Error(`[ModelManager] ${source.name}: invalid Water contract`);
-
-	const glintDetail = readFurnitureWaterGlintDetail(source.userData.waterGlintDetail);
-	if (source.userData.waterGlintDetail && (!glintDetail || !water || water.core !== 'glint')) throw new Error(`[ModelManager] ${source.name}: invalid WaterGlintDetail contract`);
-
-	if (water) {
-		const material = createWaterMaterial(
-			water,
-			textures.diffuse,
-			textures.normal,
-			source,
-			glintDetail ? null : textures.orm,
-			glintDetail ? null : textures.tint,
-			textures.slots.D1 ?? null,
-			textures.slots.N1 ?? null,
-		);
-		if (glintDetail) applyWaterGlintDetail(material, glintDetail, textures.slots);
-		return material;
-	}
-
-	const glass = readFurnitureGlass(source.userData.glass);
-	if (source.userData.glass && !glass) throw new Error(`[ModelManager] ${source.name}: invalid Glass contract`);
-
-	if (glass) {
-		const material = createGlassMaterial(glass, textures.diffuse, textures.orm);
-		copyMaterialPresentation(material, source, material.premultipliedAlpha || source.premultipliedAlpha);
-		material.color.setRGB(...glass.color);
-		material.opacity =
-			glass.colorMode === 'stained-window-preview'
-				? glass.baseBlend
-				: Math.max(0, Math.min(1, glass.opacity));
-		material.transparent = glass.colorMode !== 'stained-home-opaque';
-		material.depthWrite = glass.colorMode === 'stained-home-opaque';
-		return material;
-	}
+	if (source.userData.waterGlintDetail) throw new Error(`[ModelManager] ${source.name}: invalid WaterGlintDetail contract`);
 
 	const surfaceExtra = readFurnitureSurfaceExtra(source.userData.surfaceExtra);
 	if (source.userData.surfaceExtra && !surfaceExtra) throw new Error(`[ModelManager] ${source.name}: invalid SurfaceExtra contract`);
@@ -1181,7 +906,7 @@ function createModelMaterialFromInputs(textures: ResolvedMaterialTextures, sourc
 
 function copyMaterialPresentation(target: Material, source: Material, premultipliedAlpha = source.premultipliedAlpha): void {
 	target.name = source.name;
-	target.userData = { ...source.userData };
+	target.userData = { ...source.userData, ...target.userData };
 	target.side = source.side;
 	target.transparent = source.transparent;
 	target.opacity = source.opacity;
@@ -1236,67 +961,14 @@ function prepareModelMaterial(material: Material, textures?: ResolvedMaterialTex
 }
 
 export async function buildDefaultPlainMaterial(sourceMat: Material, baseName: string | null, registry: MaterialRegistry): Promise<Material> {
-	if (
-		sourceMat.userData.nncloth &&
-		(sourceMat.userData.nnclothPreview || sourceMat.userData.editorPreview)
-	) throw new Error('[ModelManager] native and editor NNCloth contracts conflict');
-	if (sourceMat.userData.nncloth) return createNNClothMaterial(sourceMat);
-
 	if (sourceMat.userData.waterFx) {
 		const options = sourceMat.userData.waterFxMaterialOptions as WaterFxMaterialOptions | undefined;
 		if (!options) throw new Error('[ModelManager][X6FX] native per-slot geometry/component admission missing');
 
-		return createWaterFxResourceMaterial(sourceMat, options);
+		return applyEnvironmentLighting(await createWaterFxResourceMaterial(sourceMat, options));
 	}
 
-	const hasProfile = [
-		'gameplayGlass',
-		'gameplayEye',
-		'miscSurface',
-		'clothStaticCore',
-		'liquidVolumeStatic',
-		'iceStatic',
-		'stainedGlassStatic',
-		'animalMaskedCurrent',
-		'diamondBillboardCurrent',
-		'crystalPreview',
-		'inkPreview',
-		'staticEffectCarrier',
-		'ledSignPreview',
-		'waterSmallProp',
-		'nnclothUA2Preview',
-		'opalPreview',
-		'animalSimpleTrans',
-		'editorPreview',
-		'nnclothPreview',
-		'parallaxCard',
-		'cabinetStatic',
-		'translucentCrystal',
-		'translucentLace',
-		'fxPbr',
-		'surfaceExtra',
-		'lightmassBody',
-		'lightmassCurrent',
-		'parallaxStar',
-		'jewel',
-		'characterJewel',
-		'intStaticMeshCurrent',
-		'sceneJewelCurrent',
-		'sphereBillboardCurrent',
-		'absFxCurrent',
-		'layered',
-		'cloth',
-		'longFeather',
-		'mirror',
-		'foam',
-		'scene',
-		'surface',
-		'glass',
-		'water',
-		'foliage',
-		'effect',
-		'render',
-	].some((key) => sourceMat.userData[key] !== undefined);
+	const hasProfile = hasCustomProfile(sourceMat);
 	if (!baseName && !hasProfile) return prepareModelMaterial(sourceMat);
 
 	const resolvedTextures = await resolveMaterialTextures({

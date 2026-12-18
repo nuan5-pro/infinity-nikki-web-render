@@ -4,7 +4,7 @@ import {
 	FrontSide,
 	LinearFilter,
 	LinearMipmapLinearFilter,
-	MeshPhysicalMaterial,
+	MeshStandardMaterial,
 	MirroredRepeatWrapping,
 	NearestFilter,
 	NearestMipmapNearestFilter,
@@ -133,12 +133,12 @@ uniform float isGameTime,isUnpausedTime,isMipBias,isTODHours,isSwapLightFactor,i
 vec3 isNormal,isBase,isEmission; float isMetalness,isRoughness,isSpecular,isAO;
 #if IS_COUNT==12 || IS_COUNT==14
 void intStaticEvaluateBase() {
-  vec3 view=isOrthographic?furnitureNativeWorld(-vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2])):furnitureNativeWorld(normalize(cameraPosition-vISWorld));
+  vec3 view=isOrthographic?furnitureNativeWorld(vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2])):furnitureNativeWorld(normalize(cameraPosition-vISWorld));
   vec3 t=furnitureNativeWorld(vISTangent),n=furnitureNativeWorld(vISNormal),b=cross(n,t)*vISSign;
   vec2 detailUV=mix(vISUV.xy,vISUV.zw,isMaterial[0].z)*isMaterial[1].xy;
   vec3 rn=intStaticRNM(texture2D(isN,vISUV.xy).rg,texture2D(isN1,detailUV).rg,isMaterial[0],isMaterial[1]);
   rn=normalize(rn*isNormalOverride.w+isNormalOverride.xyz);
-  float facing=(gl_FrontFacing?1.0:-1.0)*isFrontParity*isCullingSign*isPrimitiveSign*vISInstanceSign;
+  float facing=(gl_FrontFacing?1.0:-1.0)*isFrontParity*isCullingSign*vISInstanceSign;
   isNormal=normalize(mat3(t,b,n)*rn)*facing;
   vec4 attr=texture2D(isO,vISUV.xy);
   float ndotv=dot(isNormal,view),front=max(ndotv,0.0),edge=max(abs(1.0-front),.0001);
@@ -226,7 +226,7 @@ vec3 isActiveGlint(vec3 color,vec3 view,vec3 n,vec3 primitiveN,vec3 dir,float nd
 #endif
 #if IS_COUNT!=12 && IS_COUNT!=14
 void intStaticEvaluateExtended(){
-  vec3 view=isOrthographic?furnitureNativeWorld(-vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2])):furnitureNativeWorld(normalize(cameraPosition-vISWorld));
+  vec3 view=isOrthographic?furnitureNativeWorld(vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2])):furnitureNativeWorld(normalize(cameraPosition-vISWorld));
   vec3 t=furnitureNativeWorld(vISTangent),n=furnitureNativeWorld(vISNormal),b=cross(n,t)*vISSign;
   vec2 detailUV=mix(vISUV.xy,vISUV.zw,isMaterial[0].z)*isMaterial[1].xy;
   vec3 rn=intStaticRNM(texture2D(isN,vISUV.xy).rg,texture2D(isN1,detailUV).rg,isMaterial[0],isMaterial[1]);
@@ -242,7 +242,7 @@ void intStaticEvaluateExtended(){
 #endif
   rn=normalize(rn*isNormalOverride.w+isNormalOverride.xyz);isNormal=normalize(mat3(t,b,n)*rn);
 #if IS_COUNT==34
-  isNormal*=(gl_FrontFacing?1.0:-1.0)*isFrontParity*isCullingSign*isPrimitiveSign*vISInstanceSign;
+  isNormal*=(gl_FrontFacing?1.0:-1.0)*isFrontParity*isCullingSign*vISInstanceSign;
 #endif
   bool mpc=abs(isReady)>.00001&&isReady>=0.0;vec3 dir=mpc?isLimitedDirection:isPrimaryDirection,light=mpc?isSunColor:isPrimaryColor;
   float ndotv=dot(isNormal,view),front=max(ndotv,0.0),edge=max(abs(1.0-front),.0001),edgeValue=1.0-min(front,1.0);
@@ -332,23 +332,53 @@ void intStaticEvaluate(){
 }
 `;
 
+const isFiniteVec3 = (v: readonly [number, number, number]) =>
+	Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
+
+const isFiniteVec4 = (v: readonly [number, number, number, number]) =>
+	Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]) && Number.isFinite(v[3]);
+
 export function createIntStaticMeshCurrentMaterial(
 	p: FurnitureIntStaticMeshCurrent,
 	sources: Partial<Record<string, Texture | null>>,
 	runtime: IntStaticMeshCurrentRuntime,
-	update: MeshPhysicalMaterial['onBeforeRender'],
-): MeshPhysicalMaterial {
+	update: MeshStandardMaterial['onBeforeRender'],
+): MeshStandardMaterial {
 	if (!readFurnitureIntStaticMeshCurrent(p)) throw new Error('[IntStaticMesh] actual current source profile required');
+
+	const isPrimaryDirection = new Vector3();
+	const isPrimaryColor = new Vector3();
+	const isLimitedDirection = new Vector3();
+	const isSunColor = new Vector3();
+	const isNormalOverride = new Vector4();
 
 	const uniforms: Record<string, { value: unknown }> = {
 		isMaterial: { value: p.uniforms.map((r) => new Vector4().fromArray(r)) },
 		isCubeScale: { value: p.textures.S!.rgbScale },
+		isPrimaryDirection: { value: isPrimaryDirection },
+		isPrimaryColor: { value: isPrimaryColor },
+		isLimitedDirection: { value: isLimitedDirection },
+		isSunColor: { value: isSunColor },
+		isReady: { value: 0 },
+		isPreExposure: { value: 1 },
+		isNormalOverride: { value: isNormalOverride },
+		isCullingSign: { value: 1 },
+		isPrimitiveSign: { value: 1 },
+		isFrontParity: { value: 1 },
+		isGameTime: { value: 0 },
+		isUnpausedTime: { value: 0 },
+		isMipBias: { value: 0 },
+		isTODHours: { value: 12 },
+		isSwapLightFactor: { value: 0 },
+		isGlobalFactor: { value: 0 },
+		isGlintMode: { value: 0 },
 	};
 
 	const clones: Texture[] = [];
 	const samplers = new Map<string, { role: string; texture: Texture }>();
 	const samplerRoles: string[] = [];
 	const samplerAliases: string[] = [];
+	const samplerAliasPairs: string[] = [];
 
 	const wrap = (value: string) => {
 		switch (value) {
@@ -387,6 +417,7 @@ export function createIntStaticMeshCurrentMaterial(
 		if (shared) {
 			uniforms[`is${role}`] = { value: shared.texture };
 			samplerAliases.push(`#define is${role} is${shared.role}`);
+			samplerAliasPairs.push(`${role}=${shared.role}`);
 			continue;
 		}
 
@@ -408,60 +439,61 @@ export function createIntStaticMeshCurrentMaterial(
 		samplerRoles.push(`is${role}`);
 	}
 
+	if (samplerRoles.length > 13) {
+		clones.forEach((t) => t.dispose());
+		throw new Error(
+			`[IntStaticMesh] ${p.variant} requires ${samplerRoles.length} distinct fragment samplers (max 13 with envMap + dfgLUT + directionalShadowMap)`,
+		);
+	}
+
 	const samplerDeclarations = `uniform sampler2D ${samplerRoles.join(',')};\n${samplerAliases.join('\n')}`;
-	const material = new MeshPhysicalMaterial({ side: p.twoSided ? DoubleSide : FrontSide });
+	const samplerLayoutKey = samplerAliasPairs.join(',');
+	const material = new MeshStandardMaterial({ side: p.twoSided ? DoubleSide : FrontSide });
 
 	const refresh = () => {
-		const values = [
-			runtime.ready,
-			runtime.preExposure,
-			...runtime.primaryDirection,
-			...runtime.primaryColor,
-			...runtime.limitedDirection,
-			...runtime.sunColor,
-			...runtime.normalOverride,
-		];
-
-		if (!values.every(Number.isFinite) || runtime.preExposure <= 0) throw new Error('[IntStaticMesh] explicit actual View/MPC environment required');
+		if (
+			!Number.isFinite(runtime.ready) ||
+			!Number.isFinite(runtime.preExposure) ||
+			runtime.preExposure <= 0 ||
+			!isFiniteVec3(runtime.primaryDirection) ||
+			!isFiniteVec3(runtime.primaryColor) ||
+			!isFiniteVec3(runtime.limitedDirection) ||
+			!isFiniteVec3(runtime.sunColor) ||
+			!isFiniteVec4(runtime.normalOverride)
+		) throw new Error('[IntStaticMesh] explicit actual View/MPC environment required');
 		if (
 			p.variant === 'pattern-layer-glint' &&
-			![
-				runtime.gameTime,
-				runtime.unpausedTime,
-				runtime.textureMipBias,
-				runtime.timeOfDayHours,
-				runtime.swapLightFactor,
-				runtime.globalFactor,
-				runtime.glintMode,
-			].every(Number.isFinite)
+			(!Number.isFinite(runtime.gameTime) ||
+				!Number.isFinite(runtime.unpausedTime) ||
+				!Number.isFinite(runtime.textureMipBias) ||
+				!Number.isFinite(runtime.timeOfDayHours) ||
+				!Number.isFinite(runtime.swapLightFactor) ||
+				!Number.isFinite(runtime.globalFactor) ||
+				!Number.isFinite(runtime.glintMode))
 		) throw new Error('[IntStaticMesh] actual dual editor clocks/manual TOD and source MPC glint fields required');
 
-		const fields: Record<string, unknown> = {
-			isPrimaryDirection: new Vector3().fromArray(runtime.primaryDirection),
-			isPrimaryColor: new Vector3().fromArray(runtime.primaryColor),
-			isLimitedDirection: new Vector3().fromArray(runtime.limitedDirection),
-			isSunColor: new Vector3().fromArray(runtime.sunColor),
-			isReady: runtime.ready,
-			isPreExposure: runtime.preExposure,
-			isNormalOverride: new Vector4().fromArray(runtime.normalOverride),
-			isCullingSign: runtime.nativeCullingSign,
-			isPrimitiveSign: runtime.nativePrimitiveDeterminantSign,
-			isFrontParity: runtime.nativeFrontFaceParity,
-		};
-
-		Object.assign(fields, {
-			isGameTime: runtime.gameTime,
-			isUnpausedTime: runtime.unpausedTime,
-			isMipBias: runtime.textureMipBias,
-			isTODHours: runtime.timeOfDayHours,
-			isSwapLightFactor: runtime.swapLightFactor,
-			isGlobalFactor: runtime.globalFactor,
-			isGlintMode: runtime.glintMode,
-		});
-		for (const [key, value] of Object.entries(fields)) {
-			if (uniforms[key]) uniforms[key]!.value = value;
-			else uniforms[key] = { value };
-		}
+		isPrimaryDirection.set(runtime.primaryDirection[0], runtime.primaryDirection[1], runtime.primaryDirection[2]);
+		isPrimaryColor.set(runtime.primaryColor[0], runtime.primaryColor[1], runtime.primaryColor[2]);
+		isLimitedDirection.set(runtime.limitedDirection[0], runtime.limitedDirection[1], runtime.limitedDirection[2]);
+		isSunColor.set(runtime.sunColor[0], runtime.sunColor[1], runtime.sunColor[2]);
+		isNormalOverride.set(
+			runtime.normalOverride[0],
+			runtime.normalOverride[1],
+			runtime.normalOverride[2],
+			runtime.normalOverride[3],
+		);
+		uniforms.isReady!.value = runtime.ready;
+		uniforms.isPreExposure!.value = runtime.preExposure;
+		uniforms.isCullingSign!.value = runtime.nativeCullingSign;
+		uniforms.isPrimitiveSign!.value = runtime.nativePrimitiveDeterminantSign;
+		uniforms.isFrontParity!.value = runtime.nativeFrontFaceParity;
+		uniforms.isGameTime!.value = runtime.gameTime ?? 0;
+		uniforms.isUnpausedTime!.value = runtime.unpausedTime ?? 0;
+		uniforms.isMipBias!.value = runtime.textureMipBias ?? 0;
+		uniforms.isTODHours!.value = runtime.timeOfDayHours ?? 12;
+		uniforms.isSwapLightFactor!.value = runtime.swapLightFactor ?? 0;
+		uniforms.isGlobalFactor!.value = runtime.globalFactor ?? 0;
+		uniforms.isGlintMode!.value = runtime.glintMode ?? 0;
 	};
 
 	material.userData.intStaticMeshCurrent = p;
@@ -485,7 +517,10 @@ varying vec3 vISWorld,vISTangent,vISNormal;varying vec4 vISUV,vISUV23;varying fl
 				`#include <project_vertex>
 mat4 isWorld=modelMatrix;vISInstanceSign=1.0;
 #ifdef USE_INSTANCING
-isWorld=isWorld*instanceMatrix;vISInstanceSign=sign(determinant(mat3(instanceMatrix)));
+isWorld=isWorld*instanceMatrix;vISInstanceSign*=sign(determinant(mat3(instanceMatrix)));
+#endif
+#ifdef USE_BATCHING
+isWorld=isWorld*batchingMatrix;vISInstanceSign*=sign(determinant(mat3(batchingMatrix)));
 #endif
 mat3 isUnscaled=mat3(normalize(isWorld[0].xyz),normalize(isWorld[1].xyz),normalize(isWorld[2].xyz));
 vISWorld=(isWorld*vec4(transformed,1.0)).xyz;vISTangent=isUnscaled*intStaticNativeTangent.xyz;vISNormal=isUnscaled*intStaticNativeNormal;
@@ -503,14 +538,20 @@ vISSign=-intStaticNativeTangent.w*sign(determinant(mat3(isWorld)));vISUV=vec4(uv
 			)
 			.replace('#include <roughnessmap_fragment>', 'float roughnessFactor=max(isRoughness,.0525);')
 			.replace('#include <metalnessmap_fragment>', 'float metalnessFactor=isMetalness;')
-			.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance=isEmission;')
+			.replace(
+				'#include <emissivemap_fragment>',
+				`totalEmissiveRadiance=isEmission;
+#if defined(USE_COLOR) || defined(USE_COLOR_ALPHA) || defined(USE_INSTANCING_COLOR) || defined(USE_BATCHING_COLOR)
+totalEmissiveRadiance*=vColor.rgb;
+#endif`,
+			)
 			.replace(
 				'#include <lights_physical_fragment>',
 				nativeSpecular('isSpecular'),
 			)
 			.replace('#include <aomap_fragment>', 'reflectedLight.indirectDiffuse*=isAO;');
 	};
-	material.customProgramCacheKey = () => `int-static-mesh-current:${p.variant}:${p.twoSided}:${samplerDeclarations}`;
+	material.customProgramCacheKey = () => `int-static-mesh-current:${p.variant}:${p.twoSided}:${samplerLayoutKey}`;
 	material.addEventListener('dispose', () => clones.forEach((t) => t.dispose()));
 	return material;
 }

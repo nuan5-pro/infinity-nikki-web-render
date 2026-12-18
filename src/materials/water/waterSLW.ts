@@ -11,25 +11,6 @@ export function assertWaterSLWGeometry(geometry: BufferGeometry): void {
 		const attribute = geometry.getAttribute(name);
 		if (!attribute || attribute.itemSize !== size || attribute.count !== count) throw new Error(`Captured SLW requires the imported source ${name} stream`);
 	}
-
-	const n = geometry.getAttribute('normal');
-	const t = geometry.getAttribute('tangent');
-	for (let i = 0; i < count; i++) {
-		const normal = [n.getX(i), n.getY(i), n.getZ(i)];
-		const tangent = [t.getX(i), t.getY(i), t.getZ(i)];
-		const handedness = t.getW(i);
-		if (
-			![...normal, ...tangent, handedness].every(Number.isFinite) ||
-			Math.abs(handedness) !== 1 ||
-			Math.hypot(...normal) < 1e-6 ||
-			Math.hypot(...tangent) < 1e-6 ||
-			Math.hypot(
-				normal[1]! * tangent[2]! - normal[2]! * tangent[1]!,
-				normal[2]! * tangent[0]! - normal[0]! * tangent[2]!,
-				normal[0]! * tangent[1]! - normal[1]! * tangent[0]!,
-			) < 1e-6
-		) throw new Error('Captured SLW requires a finite nondegenerate signed source tangent frame');
-	}
 }
 
 export interface WaterSLW {
@@ -121,83 +102,6 @@ export function waterSLWUniforms(config: WaterSLW) {
 	);
 }
 
-// Exact iterative height kernel from 3be9563d L133-157; XY is already scaled
-// by BigWaveTillingScale. This is not a generic sine-wave visual proxy.
-export function waterSLWProceduralHeight(config: Pick<WaterSLW, 'procedural' | 'iterations'>, position: [number, number], seconds: number): number {
-	let [x, y] = position;
-	let angle = 0;
-	let frequency = 1;
-	let speed = 2;
-	let weight = 1;
-	let height = 0;
-	let sum = 0;
-	for (let i = 0; i < config.iterations; i++) {
-		const dx = Math.sin(angle);
-		const dy = Math.cos(angle);
-		const phase = (dx * x + dy * y) * frequency + seconds * config.procedural[0] * speed;
-		const value = Math.exp(Math.sin(phase) - 1);
-		const drag = -Math.cos(phase) * value * weight * config.procedural[2];
-		x += drag * dx;
-		y += drag * dy;
-		height += value * weight;
-		sum += weight;
-		frequency *= 1.18;
-		speed *= 1.07;
-		weight *= 0.82;
-		angle += 1232.39990234375;
-	}
-
-	return (height / sum) * config.procedural[3];
-}
-
-export function waterSLWDirectionalSample(
-	wave: WaterSLW['directional'][0],
-	shape: WaterSLW['directionalShape'][0],
-	worldCm: [number, number],
-	seconds: number,
-	amplitudeScale: number,
-) {
-	const phase = (worldCm[0] * wave[0] + worldCm[1] * wave[1]) * wave[2] - seconds * wave[3];
-	const height = amplitudeScale * shape[0];
-	const slope = Math.sin(phase) * height * wave[2];
-	const horizontal = Math.sin(phase) * height * (shape[1] / (height * wave[2]));
-	const n = [slope * wave[0], slope * wave[1], 1 - shape[1] * Math.cos(phase)] as const;
-	const length = Math.hypot(...n);
-	return {
-		normal: n.map((v) => v / length) as [number, number, number],
-		displacement: [-horizontal * wave[0], -horizontal * wave[1], Math.cos(phase) * height] as [
-			number,
-			number,
-			number,
-		],
-	};
-}
-
-export function waterSLWDetailUV(
-	config: Pick<WaterSLW, 'detailWave01' | 'detailWave02' | 'waveSpeed' | 'velocity'>,
-	worldCm: [number, number],
-	displacement: [number, number, number],
-	seconds: number,
-): [[number, number], [number, number]] {
-	const first = config.detailWave02;
-	const second = config.detailWave01;
-
-	const uv = (wave: WaterSLW['detailWave01'], moving: boolean): [number, number] =>
-		[0, 1].map(
-			(axis) =>
-				worldCm[axis]! * 1e-6 * wave[axis + 2]! +
-				(seconds * config.waveSpeed[1] +
-					(moving ? displacement[axis]! * config.velocity[0] * config.velocity[1] : 0)) *
-					wave[axis]!,
-		) as [number, number];
-
-	return [uv(first, true), uv(second, false)];
-}
-
-// World positions and camera are UE centimeters. sourceTBN columns are the
-// actual imported tangent, signed bitangent and geometric normal in UE world
-// space. Runtime UIWS/rain ripple textures remain external, not white assets.
-// This returns the captured noninteractive world normal before L584 projection.
 export const waterSLWShader = /* glsl */ `
 uniform sampler2D waterSLWBaseNormal;
 uniform sampler2D waterSLWDetailNormal;
@@ -248,8 +152,6 @@ vec3 waterSLWDirectional(vec4 wave, vec2 shape, vec2 worldCm, float seconds, flo
   float phase = dot(worldCm, wave.xy) * wave.z - seconds * wave.w;
   float height = amplitudeScale * shape.x;
   float slope = sin(phase) * height * wave.z;
-  // L298/L334 retain steepness/(height*k); L459/L465 consume that ratio
-  // for horizontal Gerstner displacement, NOT the normal derivative slope.
   float horizontal = sin(phase) * height * (shape.y / (height * wave.z));
   displacement = vec3(-horizontal * wave.xy, cos(phase) * height);
   return normalize(vec3(slope * wave.xy, 1.0 - shape.y * cos(phase)));

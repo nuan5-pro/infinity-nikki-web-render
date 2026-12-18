@@ -40,6 +40,8 @@ describe('reviewed FPP23 miscellaneous surfaces', () => {
 		expect(fragment).toContain('texture2D(miscB, uv).r');
 		expect(fragment).toContain('texture2D(miscC, uv*miscGlint_TextureTiling');
 		expect(fragment).toContain('texture2D(miscO1,vMiscUV1/miscUVTilie)');
+		expect(fragment).toContain('vec3 miscFrameVector(mat3 tbn, vec3 n) { return normalize(tbn*n); }');
+		expect(fragment).toContain('vec2 tangentView = vec2(dot(view,tbn[0]), dot(view,tbn[1]));');
 		expect(fragment).toContain('totalEmissiveRadiance += miscEmission');
 		expect(fragment).toContain('0.08 * clamp(miscSpecular');
 		expect(material).toMatchObject({ alphaTest: .3333, side: DoubleSide, transparent: false });

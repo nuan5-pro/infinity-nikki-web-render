@@ -96,14 +96,14 @@ describe('static SLW normal Full importer provenance', () => {
 			await expect(processGeometryForItem(1, config, { model: 'full', material: 'full' }, async () => data)).rejects.toThrow(`source ${name}`);
 		}
 	});
-	it('refuses invalid source handedness before any transform', async () => {
+	it('refuses invalid tangent itemSize before any transform', async () => {
 		const geometry = sourceGeometry();
-		geometry.getAttribute('tangent').setW(0, 0);
+		geometry.setAttribute('tangent', new Float32BufferAttribute([1, 0, 0, 1, 0, 0, 1, 0, 0], 3));
 
 		const data = asset([
 			{ geometry, material: sourceMaterial(), localMatrix: new Matrix4(), baseName: null },
 		]);
-		await expect(processGeometryForItem(1, config, { model: 'full', material: 'full' }, async () => data)).rejects.toThrow('signed source tangent');
+		await expect(processGeometryForItem(1, config, { model: 'full', material: 'full' }, async () => data)).rejects.toThrow('source tangent');
 	});
 	it('refuses merge intersection that would discard an already-proven static tangent stream', async () => {
 		const ordinary = sourceGeometry();

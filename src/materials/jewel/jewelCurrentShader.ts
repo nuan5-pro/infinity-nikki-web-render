@@ -4,7 +4,7 @@ import {
 	FrontSide,
 	LinearFilter,
 	LinearMipmapLinearFilter,
-	MeshPhysicalMaterial,
+	MeshStandardMaterial,
 	MirroredRepeatWrapping,
 	NearestFilter,
 	NearestMipmapNearestFilter,
@@ -60,7 +60,7 @@ vec3 sjNormal,sjBase,sjEmission;
 vec3 sjCube(vec3 r){vec2 uv=vec2(fract(atan(-r.x,-r.z)/6.28318530718),1.0-acos(clamp(r.y,-1.0,1.0))/3.14159265359);return texture2D(sjS,uv).rgb*sjCubeScale;}
 float sjPow(float x,float p){return x<=0.0?0.0:exp2(log2(x)*p);}
 void sceneJewelEvaluate(){
-  vec3 view=isOrthographic?furnitureNativeWorld(-vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2])):furnitureNativeWorld(normalize(cameraPosition-vSJWorld));
+  vec3 view=isOrthographic?furnitureNativeWorld(vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2])):furnitureNativeWorld(normalize(cameraPosition-vSJWorld));
   vec3 t=furnitureNativeWorld(vSJTangent),n=furnitureNativeWorld(vSJNormal),b=cross(n,t)*vSJSign;
   vec2 rg=texture2D(sjN,vSJUV.xy*sjMaterial[5].x).rg*2.0-1.0;
   vec3 raw=mix(vec3(rg,sqrt(max(1.0-dot(rg,rg),0.0))),vec3(0.0,0.0,1.0),sjMaterial[5].y);
@@ -90,13 +90,27 @@ export function createSceneJewelCurrentMaterial(
 	p: FurnitureSceneJewelCurrent,
 	sources: Partial<Record<string, Texture | null>>,
 	runtime: SceneJewelCurrentRuntime,
-	update: MeshPhysicalMaterial['onBeforeRender'],
-): MeshPhysicalMaterial {
+	update: MeshStandardMaterial['onBeforeRender'],
+): MeshStandardMaterial {
 	if (!readFurnitureSceneJewelCurrent(p)) throw new Error('[SceneJewel] current native source profile required');
+
+	const primaryDir = new Vector3(0, 0, 1);
+	const primaryCol = new Vector3(1, 1, 1);
+	const limitedDir = new Vector3(...p.collection.limitedDirection);
+	const sunCol = new Vector3(...p.collection.sunColor);
+	const normalOverride = new Vector4(0, 0, 0, 1);
 
 	const uniforms: Record<string, { value: unknown }> = {
 		sjMaterial: { value: p.uniforms.map((r) => new Vector4().fromArray(r)) },
 		sjCubeScale: { value: p.textures.S!.rgbScale },
+		sjPrimaryDirection: { value: primaryDir },
+		sjPrimaryColor: { value: primaryCol },
+		sjLimitedDirection: { value: limitedDir },
+		sjSunColor: { value: sunCol },
+		sjNormalOverride: { value: normalOverride },
+		sjReady: { value: p.collection.ready },
+		sjPreExposure: { value: 1 },
+		sjSwapLightFactor: { value: p.collection.swapLightFactor },
 	};
 
 	const clones: Texture[] = [];
@@ -134,41 +148,21 @@ export function createSceneJewelCurrentMaterial(
 		uniforms[`sj${role}`] = { value: tex };
 	}
 
-	const material = new MeshPhysicalMaterial({
+	const material = new MeshStandardMaterial({
 		side: p.twoSided ? DoubleSide : FrontSide,
 		metalness: 0.3,
 		roughness: Math.min(1, Math.max(0.0525, p.uniforms[20]![3]!)),
 	});
 
 	const refresh = () => {
-		const values = [
-			runtime.ready,
-			runtime.preExposure,
-			runtime.swapLightFactor,
-			...runtime.primaryDirection,
-			...runtime.primaryColor,
-			...runtime.limitedDirection,
-			...runtime.sunColor,
-			...runtime.normalOverride,
-		];
-
-		if (!values.every(Number.isFinite) || runtime.preExposure <= 0) throw new Error('[SceneJewel] actual View/primary/manual TOD required');
-
-		const fields = {
-			sjPrimaryDirection: new Vector3().fromArray(runtime.primaryDirection),
-			sjPrimaryColor: new Vector3().fromArray(runtime.primaryColor),
-			sjLimitedDirection: new Vector3().fromArray(runtime.limitedDirection),
-			sjSunColor: new Vector3().fromArray(runtime.sunColor),
-			sjNormalOverride: new Vector4().fromArray(runtime.normalOverride),
-			sjReady: runtime.ready,
-			sjPreExposure: runtime.preExposure,
-			sjSwapLightFactor: runtime.swapLightFactor,
-		};
-
-		for (const [k, value] of Object.entries(fields)) {
-			if (uniforms[k]) uniforms[k]!.value = value;
-			else uniforms[k] = { value };
-		}
+		primaryDir.fromArray(runtime.primaryDirection);
+		primaryCol.fromArray(runtime.primaryColor);
+		limitedDir.fromArray(runtime.limitedDirection);
+		sunCol.fromArray(runtime.sunColor);
+		normalOverride.fromArray(runtime.normalOverride);
+		uniforms.sjReady!.value = runtime.ready;
+		uniforms.sjPreExposure!.value = runtime.preExposure;
+		uniforms.sjSwapLightFactor!.value = runtime.swapLightFactor;
 	};
 
 	material.userData.sceneJewelCurrent = p;

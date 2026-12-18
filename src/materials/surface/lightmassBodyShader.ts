@@ -1,18 +1,14 @@
-/** Actual NoLightmap UP1 RGB/ORM consumers. Primitive33 MUST be supplied from
- * proved source primitive data; no guessed zero or ORM-AO substitute is made.
- * Native COLOR is reserved for separately proved dither/specular consumers.
- */
 import {
+	LinearFilter,
+	LinearMipmapLinearFilter,
 	MeshStandardMaterial,
 	NoColorSpace,
+	RepeatWrapping,
 	SRGBColorSpace,
 	ShaderChunk,
 	Vector2,
 	Vector3,
 	Vector4,
-	RepeatWrapping,
-	LinearFilter,
-	LinearMipmapLinearFilter,
 	type Texture,
 } from 'three';
 
@@ -36,24 +32,34 @@ export interface LightmassBody {
 	mipmaps: [boolean, boolean, boolean];
 }
 
-export function createLightmassBodyMaterial(c: LightmassBody, d: Texture, n: Texture, o: Texture, source: MeshStandardMaterial): MeshStandardMaterial {
-	const maps = [d, n, o].map((input, i) => {
-		const t = input.clone();
-		t.colorSpace = c.srgb[i] ? SRGBColorSpace : NoColorSpace;
-		t.channel = 0;
-		t.offset.set(0, 0);
-		t.center.set(0, 0);
-		t.rotation = 0;
-		t.wrapS = t.wrapT = RepeatWrapping;
-		t.magFilter = LinearFilter;
-		t.minFilter = c.mipmaps[i] ? LinearMipmapLinearFilter : LinearFilter;
-		t.generateMipmaps = c.mipmaps[i]!;
-		t.repeat.set(c.uvScale * (i === 1 ? c.normalUvScale : 1), c.uvScale * (i === 1 ? c.normalUvScale : 1));
-		t.needsUpdate = true;
-		t.matrixAutoUpdate = true;
-		t.updateMatrix();
-		return t;
+/** NoLightmap UP1 RGB/ORM material using per-primitive occlusion and roughness parameters. */
+export function createLightmassBodyMaterial(
+	config: LightmassBody,
+	diffuse: Texture,
+	normal: Texture,
+	orm: Texture,
+	source: MeshStandardMaterial,
+): MeshStandardMaterial {
+	const maps = [diffuse, normal, orm].map((input, index) => {
+		const texture = input.clone();
+		const scale = config.uvScale * (index === 1 ? config.normalUvScale : 1);
+
+		texture.colorSpace = config.srgb[index] ? SRGBColorSpace : NoColorSpace;
+		texture.channel = 0;
+		texture.offset.set(0, 0);
+		texture.center.set(0, 0);
+		texture.rotation = 0;
+		texture.wrapS = texture.wrapT = RepeatWrapping;
+		texture.magFilter = LinearFilter;
+		texture.minFilter = config.mipmaps[index] ? LinearMipmapLinearFilter : LinearFilter;
+		texture.generateMipmaps = config.mipmaps[index]!;
+		texture.repeat.set(scale, scale);
+		texture.needsUpdate = true;
+		texture.matrixAutoUpdate = true;
+		texture.updateMatrix();
+		return texture;
 	});
+
 	const material = new MeshStandardMaterial({
 		map: maps[0],
 		normalMap: maps[1],
@@ -67,31 +73,43 @@ export function createLightmassBodyMaterial(c: LightmassBody, d: Texture, n: Tex
 	});
 	material.normalScale.set(source.normalScale.x < 0 ? -1 : 1, source.normalScale.y < 0 ? -1 : 1);
 	material.name = source.name;
-	material.userData = { ...source.userData, lightmassBody: c };
-	material.addEventListener('dispose', () => maps.forEach((t) => t.dispose()));
-	material.onBeforeCompile = (s) => {
-		Object.assign(s.uniforms, {
-			bodyTint: { value: new Vector3(...c.tint) },
-			bodyOccColor: { value: new Vector3(...c.occColor) },
-			bodyPrimitive: { value: new Vector4(...c.primitive33) },
-			bodyDiffuseOcc: { value: c.diffuseOcc },
-			bodySpecOcc: { value: c.specOcc },
-			bodyRoughBias: { value: c.roughBias },
-			bodyAO: { value: new Vector2(...c.ao) },
-			bodyRough: { value: new Vector2(...c.roughness) },
-			bodyMetal: { value: new Vector2(...c.metalness) },
-			bodyMaterialAO: { value: c.materialAO },
-			bodyNormalIntensity: { value: c.normalIntensity },
+	material.userData = { ...source.userData, lightmassBody: config };
+	material.addEventListener('dispose', () => maps.forEach((texture) => texture.dispose()));
+
+	material.onBeforeCompile = (shader) => {
+		Object.assign(shader.uniforms, {
+			bodyTint: { value: new Vector3(...config.tint) },
+			bodyOccColor: { value: new Vector3(...config.occColor) },
+			bodyPrimitive: { value: new Vector4(...config.primitive33) },
+			bodyDiffuseOcc: { value: config.diffuseOcc },
+			bodySpecOcc: { value: config.specOcc },
+			bodyRoughBias: { value: config.roughBias },
+			bodyAO: { value: new Vector2(...config.ao) },
+			bodyRough: { value: new Vector2(...config.roughness) },
+			bodyMetal: { value: new Vector2(...config.metalness) },
+			bodyMaterialAO: { value: config.materialAO },
+			bodyNormalIntensity: { value: config.normalIntensity },
 			bodyOrmMap: { value: maps[2] },
 		});
-		s.fragmentShader = s.fragmentShader
+
+		shader.fragmentShader = shader.fragmentShader
 			.replace(
 				'#include <common>',
-				`#include <common>\n${lightmassBodyShader}
-uniform vec3 bodyTint; uniform vec3 bodyOccColor; uniform vec4 bodyPrimitive;
-uniform float bodyDiffuseOcc; uniform float bodySpecOcc; uniform float bodyRoughBias;
-uniform vec2 bodyAO; uniform vec2 bodyRough; uniform vec2 bodyMetal; uniform float bodyMaterialAO;
-uniform float bodyNormalIntensity; uniform sampler2D bodyOrmMap; vec3 bodyPBR;`,
+				`#include <common>
+${lightmassBodyShader}
+uniform vec3 bodyTint;
+uniform vec3 bodyOccColor;
+uniform vec4 bodyPrimitive;
+uniform float bodyDiffuseOcc;
+uniform float bodySpecOcc;
+uniform float bodyRoughBias;
+uniform vec2 bodyAO;
+uniform vec2 bodyRough;
+uniform vec2 bodyMetal;
+uniform float bodyMaterialAO;
+uniform float bodyNormalIntensity;
+uniform sampler2D bodyOrmMap;
+vec3 bodyPBR;`,
 			)
 			.replace(
 				'#include <map_fragment>',
@@ -107,7 +125,8 @@ diffuseColor.a = 1.0;`,
 				ShaderChunk.normal_fragment_maps.replace(
 					'vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;',
 					`vec2 bodyXY = texture2D(normalMap, vNormalMapUv).rg * 2.0 - 1.0;
-vec3 mapN = mix(vec3(0.0,0.0,1.0), vec3(bodyXY, sqrt(max(1.0-dot(bodyXY,bodyXY),0.0))), bodyNormalIntensity);`,
+bodyXY.y = -bodyXY.y;
+vec3 mapN = mix(vec3(0.0, 0.0, 1.0), vec3(bodyXY, sqrt(max(1.0 - dot(bodyXY, bodyXY), 0.0))), bodyNormalIntensity);`,
 				),
 			)
 			.replace(
@@ -116,6 +135,7 @@ vec3 mapN = mix(vec3(0.0,0.0,1.0), vec3(bodyXY, sqrt(max(1.0-dot(bodyXY,bodyXY),
 			)
 			.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance = vec3(0.0);');
 	};
+
 	material.customProgramCacheKey = () => 'native_lightmass_body_v1';
 	return material;
 }
@@ -127,6 +147,7 @@ vec3 furnitureLightmassBodyRGB(vec3 d, vec3 tint, vec3 occColor, float diffuseOc
   float weight = clamp(1.0 - diffuseOcc + primitive33.x, 0.0, 1.0);
   return clamp(mix(occluded, base, weight), 0.0, 1.0);
 }
+
 vec3 furnitureLightmassBodyORM(vec4 o, vec2 ao, vec2 rough, vec2 metal, float materialAO,
   float specOcc, float roughBias, vec4 primitive33) {
   float weight = clamp(1.0 - specOcc + primitive33.y, 0.0, 1.0);

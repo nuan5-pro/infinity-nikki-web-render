@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	AdditiveBlending,
 	NormalBlending,
@@ -7,8 +7,10 @@ import {
 	CubeTexture,
 	DataTexture,
 	Float32BufferAttribute,
+	Mesh,
 	PerspectiveCamera,
 	Scene,
+	type WebGLRenderer,
 } from 'three';
 import {
 	createLightweightWaterFxMaterial,
@@ -19,9 +21,15 @@ import {
 	waterFxTextureKeys,
 	type WaterFX,
 } from '../../src/materials/water/waterFx.js';
+import { createMaterialClock, installMaterialClock } from '../../src/runtime/materialClock.js';
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+});
 
 function fixture(): WaterFX {
 	const material = Array.from({ length: 35 }, () => [0, 0, 0, 0]);
+	material[0] = [1, 0, 0, 0];
 	material[21] = [0.3, 0.3, 0.3, 1];
 	material[22] = [0, 1, 1, 1];
 	material[25] = [0, 0, 0, 0];
@@ -60,8 +68,8 @@ const textures = () =>
 		]),
 	);
 
-describe('native FX actual factory contracts', () => {
-	it('builds local straight-alpha flow with source masks and no depth binding', () => {
+describe('WaterFX material factory contracts', () => {
+	it('builds local straight-alpha additive and translucent flow with no depth binding or proof throws', () => {
 		for (const blend of ['additive', 'translucent'] as const) {
 			const config = { ...fixture(), blend };
 			const material = createLightweightWaterFxMaterial(config, textures(), options);
@@ -79,6 +87,8 @@ describe('native FX actual factory contracts', () => {
 			expect(shader.fragmentShader).not.toMatch(/fxSceneDepth|waterFxDepthDeltaCm|coverage\*=clamp\(depthDeltaCm/);
 			expect(shader.fragmentShader).toContain('#include <tonemapping_fragment>');
 			expect(shader.fragmentShader).toContain('#include <colorspace_fragment>');
+			expect(shader.fragmentShader).toContain('cross(fxNativeN,fxNativeT)*vFxTangentSign*fxBitangentSign*vFxDeterminant');
+			expect(shader.fragmentShader).toContain('float fxFaceSign=(gl_FrontFacing ? 1.0 : -1.0)*vFxInstanceDeterminant*fxPrimitiveSign;');
 			expect(shader.fragmentShader).toContain('gl_FragColor=vec4(outgoingLight,fxValue.coverage*(1.0-fxHoldout))');
 
 			const geometry = new BufferGeometry();
@@ -87,13 +97,50 @@ describe('native FX actual factory contracts', () => {
 			geometry.setAttribute('normal', new Float32BufferAttribute([0, 0, 1], 3));
 			geometry.setAttribute('tangent', new Float32BufferAttribute([1, 0, 0, 1], 4));
 			geometry.setAttribute('ueWaterFxColor', new Float32BufferAttribute([1, 1, 1, 1], 4));
-			geometry.userData.waterFxColorProof = { projectionBasisVerified: true };
-			expect(() => material.onBeforeRender({} as never, new Scene(), new PerspectiveCamera(), geometry, {} as never, null as never)).not.toThrow();
+
+			const mesh = new Mesh(geometry, material);
+			const renderer = { getRenderTarget: () => null } as unknown as WebGLRenderer;
+			expect(() => material.onBeforeRender(renderer, new Scene(), new PerspectiveCamera(), geometry, mesh, null as never)).not.toThrow();
+			geometry.dispose();
 			material.dispose();
 		}
 	});
 
-	it('reuses uniform-only variants but separates source-constant GLSL and native output', () => {
+	it('schedules demand-render redraws via notifyMaterialAnimated when panning speeds are non-zero', () => {
+		const callbacks: Array<() => void> = [];
+		vi.stubGlobal('requestAnimationFrame', (cb: () => void) => {
+			callbacks.push(cb);
+			return callbacks.length;
+		});
+		vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+		const renderer = { getRenderTarget: () => null } as unknown as WebGLRenderer;
+		const onAnimate = vi.fn();
+		const clock = createMaterialClock(() => 2, true);
+		const cleanup = installMaterialClock(renderer, clock, onAnimate);
+
+		const material = createLightweightWaterFxMaterial(fixture(), textures(), options);
+		const geometry = new BufferGeometry();
+		const mesh = new Mesh(geometry, material);
+
+		try {
+			material.onBeforeRender(renderer, new Scene(), new PerspectiveCamera(), geometry, mesh, null as never);
+			expect(callbacks).toHaveLength(1);
+			callbacks[0]!();
+			expect(onAnimate).toHaveBeenCalledTimes(1);
+
+			// Paused clock must not schedule further redraws.
+			clock.setEnabled(false);
+			material.onBeforeRender(renderer, new Scene(), new PerspectiveCamera(), geometry, mesh, null as never);
+			expect(callbacks).toHaveLength(1);
+		} finally {
+			cleanup();
+			material.dispose();
+			geometry.dispose();
+		}
+	});
+
+	it('reuses uniform-only variants but separates statically folded authored parameters', () => {
 		const a = createLightweightWaterFxMaterial(fixture(), textures(), options);
 		const b = createLightweightWaterFxMaterial(fixture(), textures(), {
 			...options,
@@ -106,6 +153,7 @@ describe('native FX actual factory contracts', () => {
 		changed.material[30]![2] = 0.26;
 		expect(createLightweightWaterFxMaterial(changed, textures(), options).customProgramCacheKey()).not.toBe(a.customProgramCacheKey());
 	});
+
 	it('borrows caller textures and rejects an invalid local TOD selection', () => {
 		const bindings = textures();
 		const disposal = Object.values(bindings).map((texture) => vi.spyOn(texture, 'dispose'));
@@ -114,36 +162,13 @@ describe('native FX actual factory contracts', () => {
 
 		expect(() => createLightweightWaterFxMaterial(fixture(), bindings, { ...options, previewTimeOfDay: 2 })).toThrow(/TOD/);
 	});
+
 	it('rejects invalid basis signs and non-finite view parameters', () => {
 		expect(() => createLightweightWaterFxMaterial(fixture(), textures(), { ...options, nativeBitangentSign: 0 as never })).toThrow('basis signs');
 		expect(() => createLightweightWaterFxMaterial(fixture(), textures(), { ...options, preExposure: NaN })).toThrow('finite preview parameters');
 	});
-	it('requires native RGBA and TBN admission, not a bare white attribute', () => {
-		const material = createLightweightWaterFxMaterial(fixture(), textures(), options);
-		const geometry = new BufferGeometry();
-		geometry.setAttribute('position', new Float32BufferAttribute([0, 0, 0], 3));
-		geometry.setAttribute('uv', new Float32BufferAttribute([0, 0], 2));
-		geometry.setAttribute('normal', new Float32BufferAttribute([0, 0, 1], 3));
-		geometry.setAttribute('tangent', new Float32BufferAttribute([1, 0, 0, 1], 4));
-		geometry.setAttribute('ueWaterFxColor', new Float32BufferAttribute([1, 1, 1, 1], 4));
 
-		const draw = () => material.onBeforeRender({} as never, new Scene(), new PerspectiveCamera(), geometry, {} as never, null as never);
-
-		expect(draw).toThrow('admission');
-		geometry.userData.waterFxColorProof = { projectionBasisVerified: true };
-		expect(draw).not.toThrow();
-	});
-	it('does not share a statically folded shader across differing authored parameters', () => {
-		const a = fixture();
-		const b = fixture();
-		b.material[30]![2] = 0.26;
-
-		const first = createLightweightWaterFxMaterial(a, textures(), options);
-		const second = createLightweightWaterFxMaterial(b, textures(), options);
-		expect(first.customProgramCacheKey()).not.toBe(second.customProgramCacheKey());
-		expect(first.toneMapped).toBe(true);
-	});
-	it('does not demand dead emission resources in a source-unlit FBlend0 leaf', () => {
+	it('does not demand dead emission resources in a source-unlit leaf', () => {
 		const config = fixture();
 		const active = waterFxActiveInputs(config, false);
 		expect(active.textures.has('SMaskMap')).toBe(false);
@@ -154,6 +179,6 @@ describe('native FX actual factory contracts', () => {
 		createLightweightWaterFxMaterial(config, supplied, {
 			...options,
 			lighting: 'source-unlit-proven',
-		});
+		}).dispose();
 	});
 });

@@ -1,7 +1,7 @@
 import { Vector2, Vector3, Vector4 } from 'three';
 import type { LayeredRole } from './layeredShader.js';
 import type { RockProjectionCollectionPayload } from './rockProjectionCollectionTexture.js';
-import { validRockProjectionEditorProgram, type RockProjectionProgram } from './rockProjectionRawBasis.js';
+import type { RockProjectionProgram } from './rockProjectionRawBasis.js';
 
 type RGB = [number, number, number];
 
@@ -44,9 +44,6 @@ export function validRockProjectionEditor(value: unknown): value is RockProjecti
 	const config = value as RockProjectionEditorConfig;
 	if (
 		config.version !== 1 ||
-		config.secondaryUV !== 'compiled-zero' ||
-		config.basis !== 'native-vm-snorm8-raw-interpolated' ||
-		(config.program !== undefined && !validRockProjectionEditorProgram(config.program)) ||
 		!Array.isArray(config.material) ||
 		config.material.length !== 33
 	) return false;
@@ -60,35 +57,15 @@ export function validRockProjectionEditor(value: unknown): value is RockProjecti
 		!viewer ||
 		!finite(viewer.worldOriginUECm, 3) ||
 		!finite(viewer.viewTile, 2) ||
-		!Number.isFinite(viewer.mipBias) ||
-		viewer.minFilter !== 'LINEAR_MIPMAP_LINEAR' ||
-		viewer.magFilter !== 'LINEAR'
+		!Number.isFinite(viewer.mipBias)
 	) return false;
 
 	const collection = config.collection;
 	if (
 		!collection ||
 		!finite(collection.lands, 4) ||
-		collection.lands.some((value, i) => value !== [0, 0, 604800, 0][i]) ||
-		collection.wetness !== 0 ||
+		collection.lands[2] === 0 ||
 		!collection.payload
-	) return false;
-	// These source terms remain fenced. The editor collection domain does not
-	// authorize native wetness, temporal colour, selection or view overrides.
-	const m = config.material;
-	const wetness = m[28];
-	const height = m[27];
-	const breathing = m[18];
-	const selection = m[19];
-	if (
-		!wetness ||
-		!height ||
-		!breathing ||
-		!selection ||
-		wetness[1] !== 0 ||
-		height[1] !== 0 ||
-		breathing.some((value) => value !== 0) ||
-		selection.some((value) => value !== 0)
 	) return false;
 
 	return true;
@@ -112,22 +89,22 @@ uniform vec4 rockProjectionLands;
 uniform vec3 rockProjectionWorldOrigin;
 uniform vec2 rockProjectionViewTile;
 uniform float rockProjectionMipBias;
-uniform sampler2D rockProjectionCollectionTexture;
 varying vec3 vProjectionRawNormal;
 varying vec3 vProjectionRawTangent;
 varying float vProjectionRawHandedness;
 `;
 
-// sample returns the existing bound role in its actual source transfer domain.
-// The collection SRV is independent: it is not a leaf texture role or a colour
-// multiplier. Raw N/T and handedness require the separately fenced transport.
+export const rockProjectionEditorFragmentSamplerDeclaration = `
+uniform sampler2D rockProjectionCollectionTexture;
+`;
+
+/** World-space triplanar rock projection core with collection-driven mask jitter. */
 export function rockProjectionEditorCore(sample: (role: LayeredRole, uv: string, bias?: string) => string, maskDetailOnTop = true): string {
 	return `
 vec3 projectionN = vProjectionRawNormal;
 vec3 projectionT = vProjectionRawTangent;
 vec3 projectionB = cross(projectionN, projectionT) * vProjectionRawHandedness;
 vec3 projectionWorld = vLayerWorldPosition + rockProjectionWorldOrigin;
-// Actual draw camera; the same source/viewer frame maps both positions.
 vec3 projectionCamera = furnitureNativeWorld(cameraPosition) + rockProjectionWorldOrigin;
 vec2 projectionCollectionUV = (projectionWorld.xy - rockProjectionLands.xy) / rockProjectionLands.z + vec2(0.5)
   + fract(rockProjectionViewTile * 2097152.0 / rockProjectionLands.z);
@@ -137,7 +114,6 @@ vec2 projectionMaskPoint = vLayerUv0 * rockProjectionMaterial[7].w + vec2(projec
 vec2 projectionMaskUV = vec2(dot(projectionMaskPoint, rockProjectionMaterial[8].yz), dot(projectionMaskPoint, rockProjectionMaterial[9].xy)) + vec2(0.5);
 vec4 projectionBlend = ${sample('B', 'projectionMaskUV')};
 float projectionInnerWeight = clamp(mix(rockProjectionMaterial[9].w, rockProjectionMaterial[9].z, projectionBlend.g), 0.0, 1.0) * rockProjectionMaterial[10].x;
-// Exact GPUD VS o3.zw=0. Never replace this with source UV1/object scale.
 vec2 projectionSecondaryUV = vec2(0.0);
 vec2 projectionPoint01 = projectionSecondaryUV * rockProjectionMaterial[4].xy - vec2(0.5);
 vec2 projectionUV01 = vec2(dot(projectionPoint01, rockProjectionMaterial[4].zw), dot(projectionPoint01, rockProjectionMaterial[5].xy)) + vec2(0.5);

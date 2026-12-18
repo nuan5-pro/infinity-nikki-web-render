@@ -31,7 +31,7 @@ void editorIndirectLight(const in vec3 radiance, const in vec3 irradiance,
   const in PhysicalMaterial material, inout ReflectedLight reflectedLight) {
   reflectedLight.indirectDiffuse += irradiance * BRDF_Lambert(material.diffuseContribution);
   if (material.metalness > 0.01)
-    reflectedLight.indirectSpecular += radiance * EnvironmentBRDF(geometryNormal, geometryViewDir,
+    reflectedLight.indirectSpecular += material.metalness * radiance * EnvironmentBRDF(geometryNormal, geometryViewDir,
       material.specularColorBlended, material.specularF90, material.roughness);
 }
 #undef RE_Direct
@@ -71,13 +71,13 @@ export function applyShadingQuality<T extends Material>(
 			(quality === 'economy' && family === 'layered' ? '#define EDITOR_SIMPLE_LAYERS\n' : '');
 		const maps = ShaderChunk.lights_fragment_maps.replace(
 			'radiance += getIBLRadiance( geometryViewDir, geometryNormal, material.roughness );',
-			`if (material.metalness > 0.01) radiance += getIBLRadiance(geometryViewDir, geometryNormal, ${quality === 'economy' ? '0.8' : 'material.roughness'});`,
+			`if (material.metalness > 0.01) radiance += getIBLRadiance(geometryViewDir, geometryNormal, ${quality === 'economy' ? 'max(material.roughness, 0.35)' : 'material.roughness'});`,
 		);
 		shader.fragmentShader = '#define EDITOR_METAL_ONLY_IBL\n' + defines + shader.fragmentShader
 			.replace('#include <lights_physical_pars_fragment>', `#include <lights_physical_pars_fragment>\n${lighting}`)
 			.replace('#include <lights_fragment_maps>', maps);
 	};
-	material.customProgramCacheKey = () => `${key}:shading-${quality}-${plainNormals ? 'flat' : 'normal'}-${family}-v3`;
+	material.customProgramCacheKey = () => `${key}:shading-${quality}-${plainNormals ? 'flat' : 'normal'}-${family}-v4`;
 	material.needsUpdate = true;
 	return material;
 }

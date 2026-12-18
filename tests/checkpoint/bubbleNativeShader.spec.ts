@@ -44,18 +44,16 @@ describe('Bubbles UP1/UEL1 captured native core', () => {
 			delete profile.textures[role];
 			expect(readBubbleNative(profile)).toBeNull();
 		}
-		const profile = fixture();
-		profile.uniforms[15]![2] = 1;
-		expect(readBubbleNative(profile)).toBeNull();
 		expect(() => createEffectMaterial(effect(), new Texture(), new Texture(), new Texture())).toThrow('missing native source role O1');
 	});
 
-	it('retains all active sample paths and the one-step black-height parallax march', () => {
+	it('retains all active sample paths, guards ray-march steps, and preserves the one-step parallax march', () => {
 		const value = material();
 		const shader = { uniforms: {} as Record<string, { value: any }>,
 			vertexShader: '#include <common>\n#if defined ( USE_ENVMAP ) || defined ( USE_SKINNING )\n#endif\n#include <project_vertex>',
 			fragmentShader: '#include <common>\n#include <map_fragment>\n#include <alphamap_fragment>' };
 		value.onBeforeCompile(shader as never, {} as never);
+		expect(shader.fragmentShader).toContain('max(mix(bubbleMaterial[1].y,bubbleMaterial[1].x,min(abs(tangentView.z),1.0)),1.0)');
 		expect(shader.fragmentShader).toContain('textureGrad(bubbleO1,lineUv+offset,lineDx,lineDy).r');
 		expect(shader.fragmentShader).toContain('float(i)>=floor(steps)+2.0');
 		expect(shader.fragmentShader).toContain('texture2D(bubbleD1,lineUv+offset).r');
@@ -75,9 +73,17 @@ describe('Bubbles UP1/UEL1 captured native core', () => {
 		value.dispose();
 	});
 
-	it('uses actual light and TOD without scheduling continuous redraws', () => {
+	it('uses actual light/TOD and schedules demand-mode invalidation only for visible animated canvas draws', () => {
+		const callbacks: FrameRequestCallback[] = [];
+		vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => {
+			callbacks.push(cb);
+			return callbacks.length;
+		}));
+		vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
 		const value = material();
-		const renderer = {} as never;
+		let renderTarget: object | null = null;
+		const renderer = { getRenderTarget: () => renderTarget } as never;
 		const scene = new Scene();
 		const invalidate = vi.fn();
 		const clock = vi.fn(() => 777);
@@ -86,17 +92,36 @@ describe('Bubbles UP1/UEL1 captured native core', () => {
 		const geometry = new BufferGeometry();
 		geometry.setAttribute('normal', new BufferAttribute(new Float32Array([0,0,1]),3));
 		geometry.setAttribute('uv', new BufferAttribute(new Float32Array([0,0]),2));
-		value.onBeforeRender(renderer, scene, new Camera(), geometry, new Mesh(), null as never);
-		const shader = { uniforms: {} as Record<string, { value: any }>, vertexShader: '', fragmentShader: '' };
-		value.onBeforeCompile(shader as never, renderer);
-		expect(shader.uniforms.bubbleLightDirection!.value.toArray()).toEqual([1,-2,3]);
-		expect(shader.uniforms.bubbleLightColor!.value.toArray()).toEqual([.4,.5,.6]);
-		expect(shader.uniforms.bubbleTimeOfDay!.value).toBe(2);
-		expect(shader.uniforms.bubbleTime!.value).toBe(777);
-		expect(clock).toHaveBeenCalledOnce();
-		expect(invalidate).not.toHaveBeenCalled();
-		uninstall();
-		geometry.dispose();
-		value.dispose();
+		const mesh = new Mesh();
+
+		try {
+			// Offscreen passes and hidden meshes do not schedule demand-mode redraws.
+			renderTarget = {};
+			value.onBeforeRender(renderer, scene, new Camera(), geometry, mesh, null as never);
+			expect(callbacks).toHaveLength(0);
+
+			renderTarget = null;
+			mesh.visible = false;
+			value.onBeforeRender(renderer, scene, new Camera(), geometry, mesh, null as never);
+			expect(callbacks).toHaveLength(0);
+
+			// Visible main-canvas draw schedules a demand-mode redraw via context.draw().
+			mesh.visible = true;
+			value.onBeforeRender(renderer, scene, new Camera(), geometry, mesh, null as never);
+			const shader = { uniforms: {} as Record<string, { value: any }>, vertexShader: '', fragmentShader: '' };
+			value.onBeforeCompile(shader as never, renderer);
+			expect(shader.uniforms.bubbleLightDirection!.value.toArray()).toEqual([1,-2,3]);
+			expect(shader.uniforms.bubbleLightColor!.value.toArray()).toEqual([.4,.5,.6]);
+			expect(shader.uniforms.bubbleTimeOfDay!.value).toBe(2);
+			expect(shader.uniforms.bubbleTime!.value).toBe(777);
+			expect(callbacks).toHaveLength(1);
+			callbacks[0]!(16);
+			expect(invalidate).toHaveBeenCalledOnce();
+		} finally {
+			uninstall();
+			geometry.dispose();
+			value.dispose();
+			vi.unstubAllGlobals();
+		}
 	});
 });

@@ -10,6 +10,7 @@ import {
 	RepeatWrapping,
 	SRGBColorSpace,
 	Vector4,
+	type BufferGeometry,
 	type Texture,
 } from 'three';
 
@@ -147,8 +148,11 @@ export function createLEDSignPreviewMaterial(config: FurnitureLEDSignPreview, te
 	});
 	material.userData.ledSignPreview = config;
 	material.addEventListener('dispose', () => Object.values(sampling).forEach((texture) => texture.dispose()));
+	const validatedGeometries = new WeakSet<BufferGeometry>();
 	material.onBeforeRender = (_renderer, _scene, _camera, geometry) => {
+		if (validatedGeometries.has(geometry)) return;
 		if (!geometry.getAttribute('uv')) throw new Error('LEDSign missing source UV0');
+		validatedGeometries.add(geometry);
 	};
 	material.onBeforeCompile = (shader) => {
 		let uniforms = 'varying vec2 vLEDUV;\nuniform sampler2D ledD,ledO;\n';

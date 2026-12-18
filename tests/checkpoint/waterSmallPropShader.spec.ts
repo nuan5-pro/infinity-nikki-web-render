@@ -101,6 +101,7 @@ describe('WaterSmallProp retained native colour core', () => {
 		expect(material.depthWrite).toBe(false);
 		expect(shader.vertexShader).toContain('vWSPWorld=vec3(wspWorld.x,-wspWorld.y,wspWorld.z)');
 		expect(shader.fragmentShader).toContain('wspDecode(baseUV+wspNormalFlowDirection.xy*wspTime)');
+		expect(shader.fragmentShader).not.toContain('rg.y=-rg.y');
 		expect(shader.fragmentShader).toContain('wspDecode(baseUV+wspNormalFlowDirection.zw*wspTime)');
 		expect(shader.fragmentShader).toContain('texture2D(wspCube,cubeUV).r*wspCubeScale');
 		expect(shader.fragmentShader).toContain('(1.0+2.0*wspCubeMap_Contrast)-wspCubeMap_Contrast');

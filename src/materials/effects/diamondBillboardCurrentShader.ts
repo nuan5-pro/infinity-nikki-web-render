@@ -3,13 +3,14 @@ import {
 	DoubleSide,
 	LinearFilter,
 	LinearMipmapLinearFilter,
-	MeshPhysicalMaterial,
+	MeshStandardMaterial,
 	MirroredRepeatWrapping,
 	NearestFilter,
 	NearestMipmapNearestFilter,
 	NoColorSpace,
 	RepeatWrapping,
 	SRGBColorSpace,
+	Vector2,
 	Vector3,
 	Vector4,
 	type Texture,
@@ -120,10 +121,10 @@ vec3 dbGlint(vec3 base,float ndotv,float distanceBlend){
   return result*base*dbMaterial[6].yzw;
 }
 void dbEvaluate(){
-  vec3 editorView=isOrthographic?-vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2]):normalize(cameraPosition-vDBWorld);
+  vec3 editorView=isOrthographic?vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2]):normalize(cameraPosition-vDBWorld);
   vec3 view=furnitureNativeWorld(editorView);
   vec3 right=furnitureNativeWorld(vec3(viewMatrix[0][0],viewMatrix[1][0],viewMatrix[2][0]));
-  vec3 up=normalize(cross(view,right));right=normalize(cross(up,view));
+  vec3 up=normalize(cross(right,view));right=normalize(cross(view,up));
   mat3 frame=mat3(right,up,view);
   vec3 front=normalize(frame*dbDecode(texture2D(dbN,vDBUV01.xy).rg));
   vec3 back=normalize(frame*dbDecode(texture2D(dbN1,vDBUV01.xy*dbMaterial[0].z).rg));
@@ -152,8 +153,7 @@ void dbEvaluate(){
   vec4 tod=mix(vec4(1.0,1.0,1.0,.5),dbMaterial[13],dbGlobal);
   c=mix(vec3(dot(c,vec3(.3,.59,.11))),c,tod.x)*tod.y;
   c=vec3(characterJewelPositivePower(c.x,tod.z),characterJewelPositivePower(c.y,tod.z),characterJewelPositivePower(c.z,tod.z));
-  // Source shadow PS applies diffuse alpha and a sharp radius-.45 UV0 disk.
-  // Cloth visibility is source-proven zero; temporal dither/primitive fade is omitted.
+  // Apply diffuse alpha with a sharp radius-0.45 UV0 disk clip.
   float noise=texture2D(dbO,vDBUV01.xy*dbMaterial[17].x).r;
   float progress=noise-(dbMaterial[19].x*dbMaterial[19].y+dbMaterial[19].z);
   float radial=clamp((1.0-length(vDBUV01.xy-.5)*2.22222222222222)*100000.0,0.0,1.0);
@@ -177,11 +177,15 @@ export function createDiamondBillboardCurrentMaterial(
 	p: FurnitureDiamondBillboardCurrent,
 	sources: Partial<Record<string, Texture | null>>,
 	runtime: DiamondBillboardCurrentRuntime,
-	update: MeshPhysicalMaterial['onBeforeRender'],
-): MeshPhysicalMaterial {
+	update: MeshStandardMaterial['onBeforeRender'],
+): MeshStandardMaterial {
 	if (!readFurnitureDiamondBillboardCurrent(p)) throw new Error('[DiamondBillboard] current source profile required');
 
 	const c = p.collection;
+	const primaryDir = new Vector3(0, 0, 1);
+	const primaryCol = new Vector3(1, 1, 1);
+	const sunDir = new Vector3(...c.dirLightVectorLimited);
+	const viewport = new Vector2(1, 1);
 
 	const uniforms: Record<string, { value: unknown }> = {
 		dbMaterial: { value: p.uniforms.map((r) => new Vector4().fromArray(r)) },
@@ -193,6 +197,13 @@ export function createDiamondBillboardCurrentMaterial(
 		dbSunColor: { value: new Vector3().fromArray(c.resolvedSunColor) },
 		dbSky: { value: new Vector3().fromArray(c.fillSkyColor) },
 		dbGround: { value: new Vector3().fromArray(c.fillGroundColor) },
+		dbPrimaryDirection: { value: primaryDir },
+		dbPrimaryColor: { value: primaryCol },
+		dbSunDirection: { value: sunDir },
+		dbSwap: { value: 1 },
+		dbTOD: { value: 12 },
+		dbViewport: { value: viewport },
+		dbInverseProjectionX: { value: 1 },
 	};
 
 	const clones: Texture[] = [];
@@ -231,36 +242,18 @@ export function createDiamondBillboardCurrentMaterial(
 	}
 
 	const refresh = () => {
-		if (
-			![
-				...runtime.primaryDirection,
-				...runtime.primaryColor,
-				...runtime.sunDirection,
-				...runtime.viewport,
-				runtime.swapLightFactor,
-				runtime.timeOfDayHours,
-				runtime.inverseProjectionX,
-			].every(Number.isFinite)
-		) throw new Error('[DiamondBillboard] actual Home view/lighting required');
-
-		const values: Record<string, unknown> = {
-			dbPrimaryDirection: new Vector3().fromArray(runtime.primaryDirection),
-			dbPrimaryColor: new Vector3().fromArray(runtime.primaryColor),
-			dbSunDirection: new Vector3().fromArray(runtime.sunDirection),
-			dbSwap: runtime.swapLightFactor,
-			dbTOD: runtime.timeOfDayHours,
-			dbViewport: runtime.viewport,
-			dbInverseProjectionX: runtime.inverseProjectionX,
-		};
-
-		for (const [key, value] of Object.entries(values)) {
-			if (uniforms[key]) uniforms[key]!.value = value;
-			else uniforms[key] = { value };
-		}
+		primaryDir.fromArray(runtime.primaryDirection);
+		primaryCol.fromArray(runtime.primaryColor);
+		sunDir.fromArray(runtime.sunDirection);
+		viewport.set(runtime.viewport[0] ?? 1, runtime.viewport[1] ?? 1);
+		uniforms.dbSwap!.value = runtime.swapLightFactor;
+		uniforms.dbTOD!.value = runtime.timeOfDayHours;
+		uniforms.dbInverseProjectionX!.value = runtime.inverseProjectionX;
 	};
 
-	const material = new MeshPhysicalMaterial({
+	const material = new MeshStandardMaterial({
 		side: DoubleSide,
+		map: (uniforms.dbD?.value as Texture | undefined) ?? null,
 		transparent: false,
 		alphaTest: 0.3333,
 		roughness: 0.1,

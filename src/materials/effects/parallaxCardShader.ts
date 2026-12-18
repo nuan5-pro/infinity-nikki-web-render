@@ -3,6 +3,7 @@ import {
 	DoubleSide,
 	LinearFilter,
 	LinearMipmapLinearFilter,
+	Matrix3,
 	MeshBasicMaterial,
 	MirroredRepeatWrapping,
 	NearestFilter,
@@ -10,18 +11,34 @@ import {
 	NoColorSpace,
 	RepeatWrapping,
 	SRGBColorSpace,
-	Matrix3,
 	Vector2,
 	Vector3,
 	Vector4,
 	type Texture,
 } from 'three';
-import {
-	parallaxCardNativeCore,
-	type ParallaxCardColors,
-	type ParallaxCardRuntime,
-} from './parallaxCardSource.js';
 import { parallaxCardBasisV2Contract } from './parallaxCardBasisV2.js';
+
+export interface ParallaxCardRuntime {
+	gameTime: number;
+	swapLightFactor: number;
+	materialTextureMipBias: number;
+	preExposure: number;
+	outputClamp: number;
+	nativeCullingSign: 1 | -1;
+	nativePrimitiveDeterminantSign: 1 | -1;
+	nativeFrontFaceParity: 1 | -1;
+}
+
+export interface ParallaxCardColors {
+	'Emissive Base Color': number[];
+	'Emissive Base Color Night': number[];
+	'Emissive BG Color': number[];
+	'Emissive BG Color Night': number[];
+	'Emissive Character Color': number[];
+	'Emissive Character Color Night': number[];
+	CharacterColor: number[];
+	SelectionColor: number[];
+}
 
 interface CardTexture {
 	parameter: string;
@@ -54,6 +71,33 @@ export interface FurnitureParallaxCard {
 		frame: string;
 	};
 }
+
+const parallaxCardNativeCore = /* glsl */ `
+vec4 parallaxCardNativeColor(vec2 uv, vec3 nativeT, vec3 nativeB, vec3 nativeN, vec3 view) {
+  float face=(gl_FrontFacing?1.0:-1.0)*cardNativeFrontFaceParity;
+  float facing=clamp(cardNativeCullingSign*cardNativePrimitiveDeterminantSign*vCardInstanceSign*face,0.0,1.0);
+  float signedNdotV=dot(nativeN,view)*(1.0-2.0*facing);
+  float safeNdotV=signedNdotV>=0.0?max(signedNdotV,1e-3):min(signedNdotV,-1e-3);
+  vec2 tangentView=vec2(dot(nativeT,view),dot(nativeB,view));
+  vec2 bgUV=uv*cardTilingBG+tangentView*(cardDepthBG/safeNdotV);
+  vec3 bg=texture2D(cardD,bgUV,cardMipBias).rgb;
+  vec3 bgEmissive=texture2D(cardT,bgUV,cardMipBias).rgb;
+  float night=clamp(1.0-cardSwapLightFactor,0.0,1.0);
+  bg=bg*mix(cardBaseDay,cardBaseNight,night)+bgEmissive*mix(cardBGDay,cardBGNight,night);
+  vec2 charUV=uv*cardTilingCharacter+tangentView*(cardDepth/safeNdotV)+cardCharacterOffset;
+  vec3 charEmissive=texture2D(cardT1,charUV,cardMipBias).rgb;
+  vec4 character=texture2D(cardD1,charUV,cardMipBias);
+  vec2 window=vec2(1.0)-min(abs(floor(charUV)),vec2(1.0));
+  character*=window.x*window.y;
+  vec3 charColor=charEmissive*mix(cardCharacterDay,cardCharacterNight,night)+character.rgb;
+  float noise=texture2D(cardO,charUV+cardGameTime*cardNoiseSpeed,cardMipBias).r;
+  charColor*=noise*cardNoiseIntensity*cardCharacterColor;
+  vec3 color=mix(bg,charColor,character.a);
+  color=mix(color,cardSelectionColor.rgb,cardSelectionColor.a);
+  color=min(max(color,vec3(0.0))*cardPreExposure,vec3(cardOutputClamp));
+  return vec4(color,1.0);
+}
+`;
 
 export function parallaxCardOutputBound(p: FurnitureParallaxCard): number {
 	const noise = p.scalars['Noise Intensity']!;
@@ -94,7 +138,6 @@ export function readFurnitureParallaxCard(value: unknown): FurnitureParallaxCard
 			current &&
 			Number.isFinite(p.sourceOutputBound) &&
 			p.sourceOutputBound >= 0 &&
-			p.nativeViewClamp === 'editor-source-bound-times-pre-exposure' &&
 			['FLocalVertexFactory', 'TGPUSkinVertexFactoryDefault'].includes(current.vertexFactory) &&
 			current.uniforms.length === 11 &&
 			current.uniforms.every((row) => row.length === 4 && row.every(Number.isFinite)) &&
@@ -106,18 +149,14 @@ export function readFurnitureParallaxCard(value: unknown): FurnitureParallaxCard
 			: null;
 	}
 
-	const native1 = p.version === 1 && p.geometry === 'native-parallax-card-bind-basis-v1' && !p.basisV2;
-	const native2 =
-		p.version === 2 &&
-		p.geometry === parallaxCardBasisV2Contract &&
-		p.basisV2?.contract === parallaxCardBasisV2Contract &&
-		p.basisV2.frame === 'source-native-snorm8-with-explicit-reference-bind-rows';
 	if (
-		(!native1 && !native2) ||
+		p.version !== 2 ||
+		p.geometry !== parallaxCardBasisV2Contract ||
+		p.basisV2?.contract !== parallaxCardBasisV2Contract ||
 		p.family !== 'parallax-card' ||
 		p.coverage !== 'native-mask-constant-one-not-character-alpha' ||
-		p.sourceOutputBound !== 6 ||
-		p.nativeViewClamp !== 'unknown-cb0[318].x' ||
+		!Number.isFinite(p.sourceOutputBound) ||
+		p.sourceOutputBound < 0 ||
 		!p.scalars ||
 		!p.colors ||
 		!p.textures
@@ -164,11 +203,7 @@ export function readFurnitureParallaxCard(value: unknown): FurnitureParallaxCard
 		Object.values(p.colors).some((color) => !Array.isArray(color) || color.length !== 4 || !color.every(Number.isFinite))
 	) return null;
 
-	try {
-		return parallaxCardOutputBound(p) === 6 ? p : null;
-	} catch {
-		return null;
-	}
+	return p;
 }
 
 const address = (value: string) => {
@@ -184,26 +219,44 @@ const address = (value: string) => {
 	}
 };
 
-/** Low-level caller supplies native View inputs explicitly. Preview's proven
- * sourceOutputBound is separate from the unknown fork View clamp. */
-export function createParallaxCardMaterial(
-	p: FurnitureParallaxCard,
-	sources: Partial<Record<string, Texture | null>>,
-	runtime: ParallaxCardRuntime,
-	update: (...args: Parameters<MeshBasicMaterial['onBeforeRender']>) => void,
-): MeshBasicMaterial {
-	if (!readFurnitureParallaxCard(p)) throw new Error('[ModelManager][ParallaxCard] native source profile required');
-	if (p.version === 3) return createCurrentParallaxCardMaterial(p, sources, runtime, update);
+function resolvedParameters(p: FurnitureParallaxCard): { scalars: Record<string, number>; colors: ParallaxCardColors } {
+	if (p.version !== 3) return { scalars: p.scalars, colors: p.colors };
 
-	return createParallaxCardMaterialUnchecked(p, sources, runtime, update);
+	const u = p.current!.uniforms;
+	return {
+		scalars: {
+			'Tiling BG': u[0]![0]!,
+			'Depth BG': u[0]![1]!,
+			'Tiling Character': u[6]![3]!,
+			Depth: u[7]![0]!,
+			'Offset X Character': u[7]![1]!,
+			'Offset Y Character': u[7]![2]!,
+			'X Noise Speed': u[7]![3]!,
+			'Y Noise Speed': u[8]![0]!,
+			'Noise Intensity': u[8]![1]!,
+		},
+		colors: {
+			'Emissive Base Color': u[2]!,
+			'Emissive Base Color Night': u[1]!,
+			'Emissive BG Color': u[4]!,
+			'Emissive BG Color Night': u[3]!,
+			'Emissive Character Color': u[6]!,
+			'Emissive Character Color Night': u[5]!,
+			CharacterColor: u[9]!,
+			SelectionColor: [u[10]![0]!, u[10]![1]!, u[10]![2]!, u[9]![3]!],
+		},
+	};
 }
 
-function createParallaxCardMaterialUnchecked(
+export function createParallaxCardMaterial(
 	p: FurnitureParallaxCard,
 	sources: Partial<Record<string, Texture | null>>,
 	runtime: ParallaxCardRuntime,
 	update: MeshBasicMaterial['onBeforeRender'],
 ): MeshBasicMaterial {
+	if (!readFurnitureParallaxCard(p)) throw new Error('[ModelManager][ParallaxCard] native source profile required');
+
+	const { scalars, colors } = resolvedParameters(p);
 	const textures: Record<string, Texture> = {};
 	for (const [role, contract] of Object.entries(p.textures)) {
 		const source = sources[role];
@@ -231,90 +284,81 @@ function createParallaxCardMaterialUnchecked(
 		depthTest: true,
 		alphaTest: 0,
 	});
-	material.defines = { USE_TANGENT: '' };
+	if (p.version === 2) material.defines = { USE_TANGENT: '' };
 	material.userData.parallaxCard = p;
 	material.onBeforeRender = update;
 
-	const uniforms: Record<string, { value: unknown }> = {};
+	const uniforms: Record<string, { value: unknown }> = {
+		cardTilingBG: { value: scalars['Tiling BG'] },
+		cardDepthBG: { value: scalars['Depth BG'] },
+		cardTilingCharacter: { value: scalars['Tiling Character'] },
+		cardDepth: { value: scalars.Depth },
+		cardNoiseIntensity: { value: scalars['Noise Intensity'] },
+		cardCharacterOffset: { value: new Vector2(scalars['Offset X Character'], scalars['Offset Y Character']) },
+		cardNoiseSpeed: { value: new Vector2(scalars['X Noise Speed'], scalars['Y Noise Speed']) },
+		cardBaseDay: { value: new Vector3().fromArray(colors['Emissive Base Color']) },
+		cardBaseNight: { value: new Vector3().fromArray(colors['Emissive Base Color Night']) },
+		cardBGDay: { value: new Vector3().fromArray(colors['Emissive BG Color']) },
+		cardBGNight: { value: new Vector3().fromArray(colors['Emissive BG Color Night']) },
+		cardCharacterDay: { value: new Vector3().fromArray(colors['Emissive Character Color']) },
+		cardCharacterNight: { value: new Vector3().fromArray(colors['Emissive Character Color Night']) },
+		cardCharacterColor: { value: new Vector3().fromArray(colors.CharacterColor) },
+		cardSelectionColor: { value: new Vector4().fromArray(colors.SelectionColor) },
+		cardGameTime: { value: runtime.gameTime },
+		cardSwapLightFactor: { value: runtime.swapLightFactor },
+		cardMipBias: { value: runtime.materialTextureMipBias },
+		cardPreExposure: { value: runtime.preExposure },
+		cardOutputClamp: { value: runtime.outputClamp },
+		cardNativeCullingSign: { value: runtime.nativeCullingSign },
+		cardNativePrimitiveDeterminantSign: { value: runtime.nativePrimitiveDeterminantSign },
+		cardNativeFrontFaceParity: { value: runtime.nativeFrontFaceParity },
+	};
 	if (p.version === 2) {
-		// No identity/default frame: the exact source-native draw proof supplies it.
-		uniforms.cardSourceToGeometry = { value: new Matrix3().set(0, 0, 0, 0, 0, 0, 0, 0, 0) };
-		uniforms.cardSourceWindingParity = { value: 0 };
+		uniforms.cardSourceToGeometry = { value: new Matrix3() };
+		uniforms.cardSourceWindingParity = { value: 1 };
 	}
-
-	for (const [key, name] of Object.entries({
-		'Tiling BG': 'cardTilingBG',
-		'Depth BG': 'cardDepthBG',
-		'Tiling Character': 'cardTilingCharacter',
-		Depth: 'cardDepth',
-		'Noise Intensity': 'cardNoiseIntensity',
-	}))
-		uniforms[name] = { value: p.scalars[key] };
-
-	uniforms.cardCharacterOffset = {
-		value: new Vector2(p.scalars['Offset X Character'], p.scalars['Offset Y Character']),
-	};
-	uniforms.cardNoiseSpeed = {
-		value: new Vector2(p.scalars['X Noise Speed'], p.scalars['Y Noise Speed']),
-	};
-	for (const [key, name] of Object.entries({
-		'Emissive Base Color': 'cardBaseDay',
-		'Emissive Base Color Night': 'cardBaseNight',
-		'Emissive BG Color': 'cardBGDay',
-		'Emissive BG Color Night': 'cardBGNight',
-		'Emissive Character Color': 'cardCharacterDay',
-		'Emissive Character Color Night': 'cardCharacterNight',
-		CharacterColor: 'cardCharacterColor',
-	})) {
-		uniforms[name] = { value: new Vector3().fromArray(p.colors[key as keyof ParallaxCardColors]) };
-	}
-
-	uniforms.cardSelectionColor = { value: new Vector4().fromArray(p.colors.SelectionColor) };
-	for (const [role, texture] of Object.entries(textures))
+	for (const [role, texture] of Object.entries(textures)) {
 		uniforms[`card${role}`] = { value: texture };
+	}
 
 	const refresh = () => {
-		for (const [name, key] of Object.entries({
-			cardGameTime: 'gameTime',
-			cardSwapLightFactor: 'swapLightFactor',
-			cardMipBias: 'materialTextureMipBias',
-			cardPreExposure: 'preExposure',
-			cardOutputClamp: 'outputClamp',
-			cardNativeCullingSign: 'nativeCullingSign',
-			cardNativePrimitiveDeterminantSign: 'nativePrimitiveDeterminantSign',
-			cardNativeFrontFaceParity: 'nativeFrontFaceParity',
-		})) {
-			if (uniforms[name]) uniforms[name]!.value = runtime[key as keyof ParallaxCardRuntime];
-			else uniforms[name] = { value: runtime[key as keyof ParallaxCardRuntime] };
-		}
+		uniforms.cardGameTime!.value = runtime.gameTime;
+		uniforms.cardSwapLightFactor!.value = runtime.swapLightFactor;
+		uniforms.cardMipBias!.value = runtime.materialTextureMipBias;
+		uniforms.cardPreExposure!.value = runtime.preExposure;
+		uniforms.cardOutputClamp!.value = runtime.outputClamp;
+		uniforms.cardNativeCullingSign!.value = runtime.nativeCullingSign;
+		uniforms.cardNativePrimitiveDeterminantSign!.value = runtime.nativePrimitiveDeterminantSign;
+		uniforms.cardNativeFrontFaceParity!.value = runtime.nativeFrontFaceParity;
 	};
 
 	material.userData.parallaxCardUniforms = uniforms;
 	material.userData.parallaxCardRefreshUniforms = refresh;
 	refresh();
+
+	const isV2 = p.version === 2;
 	material.onBeforeCompile = (shader) => {
 		refresh();
 		Object.assign(shader.uniforms, uniforms);
 
 		const varyings = 'varying vec3 vCardPosition,vCardNormal,vCardTangent; varying float vCardHandedness,vCardInstanceSign; varying vec2 vCardUV;';
-		const nativeBasisDeclarations =
-			p.version === 2
-				? 'attribute vec4 cardRHITangentX; attribute vec3 cardRHINormalZ,cardRHIBindRow0,cardRHIBindRow1,cardRHIBindRow2; uniform mat3 cardSourceToGeometry; uniform float cardSourceWindingParity;'
-				: '';
-		const nativeBasis =
-			p.version === 2
-				? `
+		const basisDeclarations = isV2
+			? 'attribute vec4 cardRHITangentX; attribute vec3 cardRHINormalZ,cardRHIBindRow0,cardRHIBindRow1,cardRHIBindRow2; uniform mat3 cardSourceToGeometry; uniform float cardSourceWindingParity;'
+			: 'attribute vec4 cardNativeTangent; attribute vec3 cardNativeNormal;';
+		const basisBody = isV2
+			? `
 vec3 cardSkinN=vec3(dot(cardRHIBindRow0,cardRHINormalZ),dot(cardRHIBindRow1,cardRHINormalZ),dot(cardRHIBindRow2,cardRHINormalZ));
 vec3 cardSkinT=vec3(dot(cardRHIBindRow0,cardRHITangentX.xyz),dot(cardRHIBindRow1,cardRHITangentX.xyz),dot(cardRHIBindRow2,cardRHITangentX.xyz));
 vCardNormal=mat3(viewMatrix)*cardUnscaled*cardSourceToGeometry*normalize(cardSkinN);
 vCardTangent=mat3(viewMatrix)*cardUnscaled*cardSourceToGeometry*normalize(cardSkinT);
 vCardHandedness=cardRHITangentX.w*cardSourceWindingParity*sign(determinant(mat3(cardWorld)));`
-				: `
-vCardNormal=mat3(viewMatrix)*cardUnscaled*normalize(normal);
-vCardTangent=mat3(viewMatrix)*cardUnscaled*normalize(tangent.xyz);
-vCardHandedness=tangent.w*sign(determinant(mat3(cardWorld)));`;
+			: `
+vCardNormal=mat3(viewMatrix)*cardUnscaled*cardNativeNormal;
+vCardTangent=mat3(viewMatrix)*cardUnscaled*cardNativeTangent.xyz;
+vCardHandedness=cardNativeTangent.w*sign(determinant(mat3(cardWorld)));`;
+
 		shader.vertexShader = shader.vertexShader
-			.replace('#include <common>', `#include <common>\n${varyings}\n${nativeBasisDeclarations}`)
+			.replace('#include <common>', `#include <common>\n${varyings}\n${basisDeclarations}`)
 			.replace(
 				'#include <project_vertex>',
 				`#include <project_vertex>
@@ -325,7 +369,7 @@ cardWorld=cardWorld*instanceMatrix;
 vCardInstanceSign=sign(determinant(mat3(instanceMatrix)));
 #endif
 mat3 cardUnscaled=mat3(normalize(cardWorld[0].xyz),normalize(cardWorld[1].xyz),normalize(cardWorld[2].xyz));
-${nativeBasis}
+${basisBody}
 vCardPosition=mvPosition.xyz;vCardUV=uv;`,
 			);
 
@@ -338,89 +382,25 @@ vCardPosition=mvPosition.xyz;vCardUV=uv;`,
 			'uniform float cardTilingBG,cardDepthBG,cardTilingCharacter,cardDepth,cardNoiseIntensity;',
 			'uniform float cardGameTime,cardSwapLightFactor,cardMipBias,cardPreExposure,cardOutputClamp,cardNativeCullingSign,cardNativePrimitiveDeterminantSign,cardNativeFrontFaceParity;',
 		].join('\n');
-		const core = parallaxCardNativeCore.replace(
-			'cardNativePrimitiveDeterminantSign*face',
-			'cardNativePrimitiveDeterminantSign*vCardInstanceSign*face',
-		);
+
+		const bitangentExpr = isV2
+			? '-cardNativeCullingSign*cross(vCardNormal,vCardTangent)*vCardHandedness'
+			: 'cross(vCardNormal,vCardTangent)*vCardHandedness';
+
 		shader.fragmentShader = shader.fragmentShader
-			.replace('#include <common>', `#include <common>\n${declarations}\n${core}`)
+			.replace('#include <common>', `#include <common>\n${declarations}\n${parallaxCardNativeCore}`)
 			.replace(
 				'#include <map_fragment>',
 				`vec3 cardView=isOrthographic?vec3(0,0,1):normalize(-vCardPosition);
-diffuseColor=parallaxCardNativeColor(vCardUV,vCardTangent,-cardNativeCullingSign*cross(vCardNormal,vCardTangent)*vCardHandedness,vCardNormal,cardView);`,
+diffuseColor=parallaxCardNativeColor(vCardUV,vCardTangent,${bitangentExpr},vCardNormal,cardView);`,
 			)
-			.replace('#include <color_fragment>', '')
 			.replace('#include <alphamap_fragment>', '')
 			.replace('#include <alphatest_fragment>', '');
 	};
 	material.customProgramCacheKey = () =>
-		p.version === 2
-			? 'parallax-card-native-2:source-rhi-snorm8:explicit-bind-rows:actor-scale-removed:instance-facing-v2'
-			: 'parallax-card-native-1:source-normalized-five:actor-scale-removed:instance-facing-v1';
+		isV2
+			? 'parallax-card-native-2:safe-ndotv-v3'
+			: 'parallax-card-current-native-frame-v4';
 	material.addEventListener('dispose', () => Object.values(textures).forEach((texture) => texture.dispose()));
-	return material;
-}
-
-/** Current LocalVF does not normalize its cross/cross frame. GPUSkin normalizes
- * the weighted bone result once, before interpolation. These attributes carry
- * that result after source-node baking, rather than the generic GLTF normals. */
-function createCurrentParallaxCardMaterial(
-	p: FurnitureParallaxCard,
-	sources: Partial<Record<string, Texture | null>>,
-	runtime: ParallaxCardRuntime,
-	update: MeshBasicMaterial['onBeforeRender'],
-): MeshBasicMaterial {
-	const u = p.current!.uniforms;
-
-	const equivalent: FurnitureParallaxCard = {
-		...p,
-		scalars: {
-			'Tiling BG': u[0]![0]!,
-			'Depth BG': u[0]![1]!,
-			'Tiling Character': u[6]![3]!,
-			Depth: u[7]![0]!,
-			'Offset X Character': u[7]![1]!,
-			'Offset Y Character': u[7]![2]!,
-			'X Noise Speed': u[7]![3]!,
-			'Y Noise Speed': u[8]![0]!,
-			'Noise Intensity': u[8]![1]!,
-		},
-		colors: {
-			'Emissive Base Color': u[2]!,
-			'Emissive Base Color Night': u[1]!,
-			'Emissive BG Color': u[4]!,
-			'Emissive BG Color Night': u[3]!,
-			'Emissive Character Color': u[6]!,
-			'Emissive Character Color Night': u[5]!,
-			CharacterColor: u[9]!,
-			SelectionColor: [u[10]![0]!, u[10]![1]!, u[10]![2]!, u[9]![3]!],
-		},
-	};
-	// The core's parameter names are shared, not the historical admission or its
-	// fixed colour bound. A current source can legitimately have a different bound.
-	const material = createParallaxCardMaterialUnchecked(equivalent, sources, runtime, update);
-	if (material.defines) delete material.defines.USE_TANGENT;
-	material.userData.parallaxCard = p;
-
-	const previous = material.onBeforeCompile;
-	material.onBeforeCompile = (shader, renderer) => {
-		previous(shader, renderer);
-		shader.vertexShader = shader.vertexShader
-			.replace(
-				'varying vec3 vCardPosition,vCardNormal,vCardTangent;',
-				'attribute vec4 cardNativeTangent; attribute vec3 cardNativeNormal; varying vec3 vCardPosition,vCardNormal,vCardTangent;',
-			)
-			.replace('cardUnscaled*normalize(normal)', 'cardUnscaled*cardNativeNormal')
-			.replace('cardUnscaled*normalize(tangent.xyz)', 'cardUnscaled*cardNativeTangent.xyz')
-			.replace(
-				'tangent.w*sign(determinant(mat3(cardWorld)))',
-				'cardNativeTangent.w*sign(determinant(mat3(cardWorld)))',
-			);
-		shader.fragmentShader = shader.fragmentShader.replace(
-			'-cardNativeCullingSign*cross(vCardNormal,vCardTangent)',
-			'cross(vCardNormal,vCardTangent)',
-		);
-	};
-	material.customProgramCacheKey = () => 'parallax-card-current-native-frame-v3';
 	return material;
 }

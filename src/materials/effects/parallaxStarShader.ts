@@ -10,6 +10,7 @@ import {
 	RepeatWrapping,
 	SRGBColorSpace,
 	Vector4,
+	type BufferGeometry,
 	type Texture,
 } from 'three';
 
@@ -150,7 +151,7 @@ mat3 starFrame(vec3 n) {
 const core = /* glsl */ `
 if (!starCoordinatesReady) discard;
 mat3 starBasis = starFrame(normalize(vStarNormal));
-vec3 starView = normalize(-vStarPosition);
+vec3 starView = isOrthographic ? vec3(0.0, 0.0, 1.0) : normalize(-vStarPosition);
 float starDenominator = dot(starBasis[2],starView);
 // Only a numerical grazing-angle guard; it does not retune layer depth.
 starDenominator = abs(starDenominator)<0.000001 ? (starDenominator<0.0 ? -0.000001 : 0.000001) : starDenominator;
@@ -169,25 +170,19 @@ for (int i=0; i<8; i++) {
 float starCameraForwardZ = -viewMatrix[2][2];
 float starGate = clamp(-starCameraForwardZ-psViewStarOffsetBias,0.0,1.0)*psLight;
 vec3 starEmission = stars*psStar_Color.rgb*starGate;
-// Native time is frozen at zero, therefore sin(0)=0; TextureFrequency
-// is a rate, not an extra static offset or a missing RGB intensity.
+// With time frozen at t=0, sin(0)=0 leaves the static range-offset emissive term.
 starEmission += texture2D(starB,vStarUV2).rgb*psTextureEmissive.rgb*(0.5+psRangeOffset);
 vec2 starNormalXY = texture2D(starN,vStarUV0).rg*2.0-1.0;
-starNormalXY.y = -starNormalXY.y;
 vec3 starTangentNormal = vec3(starNormalXY,sqrt(max(1.0-dot(starNormalXY,starNormalXY),0.0)));
 vec3 starSurfaceNormal = normalize(starBasis*mix(starTangentNormal,vec3(0,0,1),psNormal));
 float starFresnel = pow(max(abs(1.0-max(dot(starSurfaceNormal,starView),0.0)),0.0001),psExponentIn);
 starFresnel = starFresnel*(1.0-psBaseReflectFractionIn)+psBaseReflectFractionIn;
 diffuseColor.rgb *= clamp(mix(psGround_Color2.rgb,psGround_Color.rgb,starFresnel),0.0,1.0);
-// Source depth is world-Z reconstructed behind translucency, not a PNG
-// alpha or camera distance. No scene-depth pass is invented in this preview.
+// Attenuate alpha by fixed preview depth delta without a separate scene-depth pass.
 diffuseColor.a = clamp(exp2(-1.438293*(starPreviewDepthDeltaCm+psOffset)*psThickness/psFalloff)*psOpacity,0.0,1.0);
 `;
 
-/** One ordinary PBR pass with captured emission and grey transmittance.
- * Native lighting/SSR and scene-depth attenuation remain explicit preview
- * approximations; there is no colour/white-background compensation.
- */
+/** Single-pass PBR parallax starfield material with static depth attenuation. */
 export function createParallaxStarMaterial(star: FurnitureParallaxStar, textures: Partial<Record<string, Texture | null>>): MeshStandardMaterial {
 	if (!readFurnitureParallaxStar(star)) throw new Error('[ModelManager][ParallaxStar] invalid captured contract');
 	// Check every source before cloning, so a refused missing mask owns nothing.
@@ -241,8 +236,14 @@ export function createParallaxStarMaterial(star: FurnitureParallaxStar, textures
 	material.addEventListener('dispose', () => owned.forEach((texture) => texture.dispose()));
 
 	const ready = { value: true };
+	const checkedGeometries = new WeakMap<BufferGeometry, boolean>();
 	material.onBeforeRender = (_renderer, _scene, _camera, geometry) => {
-		ready.value = star.requiredUv.every((channel) => !!geometry.getAttribute(channel === 0 ? 'uv' : `uv${channel}`));
+		let ok = checkedGeometries.get(geometry);
+		if (ok === undefined) {
+			ok = star.requiredUv.every((channel) => !!geometry.getAttribute(channel === 0 ? 'uv' : `uv${channel}`));
+			checkedGeometries.set(geometry, ok);
+		}
+		ready.value = ok;
 	};
 	material.customProgramCacheKey = () => 'parallax-star-native-827ae0-1';
 	material.onBeforeCompile = (shader) => {
@@ -303,7 +304,7 @@ normal = starSurfaceNormal;`,
 			.replace(
 				'#include <emissivemap_fragment>',
 				`#include <emissivemap_fragment>
-#if defined(USE_COLOR) || defined(USE_COLOR_ALPHA)
+#if defined(USE_COLOR) || defined(USE_COLOR_ALPHA) || defined(USE_INSTANCING_COLOR) || defined(USE_BATCHING_COLOR)
 starEmission *= vColor.rgb;
 #endif
 totalEmissiveRadiance = max(starEmission,vec3(0));`,

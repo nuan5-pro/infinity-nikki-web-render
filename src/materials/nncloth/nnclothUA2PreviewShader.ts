@@ -375,7 +375,7 @@ roughnessFactor=mix(roughnessFactor,clamp(ua2Aniso.a,.04,1.0),clamp(uAnisotropy2
 				)
 				.replace(
 					'#include <normal_fragment_maps>',
-					'vec3 ua2SurfaceNormal=ua2TangentNormal; ua2SurfaceNormal.y=-ua2SurfaceNormal.y; normal=normalize(ua2Frame(normal)*ua2SurfaceNormal);',
+					'normal=normalize(ua2Frame(normal)*ua2TangentNormal);',
 				)
 				.replace(
 					'#include <emissivemap_fragment>',

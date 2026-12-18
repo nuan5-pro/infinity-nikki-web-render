@@ -20,8 +20,6 @@ import {
 	type Texture,
 } from 'three';
 
-type RGB = [number, number, number];
-
 type RGBA = [number, number, number, number];
 
 type Signs = [number, number];
@@ -63,8 +61,6 @@ const keys = [
 ];
 
 const uvChannels = [0, 1, 2, 0, 1, -1, -1];
-const sat = (v: number) => Math.max(0, Math.min(1, v));
-const gray = (v: RGB) => v[0] * 0.3 + v[1] * 0.59 + v[2] * 0.11;
 
 export function readFurnitureLongFeather(value: unknown): FurnitureLongFeather | null {
 	if (!value || typeof value !== 'object') return null;
@@ -201,119 +197,6 @@ export function longFeatherNormalSigns(source: Material): Signs {
 	return [material.normalScale.x < 0 ? -1 : 1, material.normalScale.y < 0 ? 1 : -1];
 }
 
-/** Native masked PS uses a screen-noise offset, not a standard alpha channel.
- * pixel is relative, top-down native SV_Position; phase=0 is intentionally
- * stationary, not an assertion about the game's temporal-AA frame index.
- */
-export function longFeatherCovered(c: FurnitureLongFeather, maskR: number, noiseR: number, pixel: Signs): boolean {
-	const step =
-		(((Math.floor(pixel[0] + c.screenPhase) + 2 * Math.floor(pixel[1] + c.screenPhase)) % 5) + 5) %
-		5;
-	return maskR * c.uniforms[38]![1] + (noiseR + step) * (1 / 6) - 0.5 >= c.cutoff;
-}
-
-/** Native GreyTrans/OIT and velocity-depth disagree deliberately. The approved
- * single-draw preview retains alpha, but deliberately does not write late depth.
- * The reduction requires fully visible dissolve/plane inputs; native vertex
- * position-buffer hide flags and the translucency reject input remain explicit.
- */
-export function evaluateLongFeatherGreyCoverage(uniforms: RGBA[], maskR: number, vertexHidden: boolean, translucencyReject: number): { alpha: number; oitEligible: boolean; depthCovered: boolean } {
-	if (
-		uniforms.length !== 44 ||
-		!uniforms.every((v) => v.length === 4 && v.every(Number.isFinite)) ||
-		uniforms[25]![3] !== 0 ||
-		uniforms[26]![0] !== 0 ||
-		uniforms[26]![2] > uniforms[27]![0] ||
-		uniforms[27]![0] >= 0 ||
-		uniforms[41]![2] !== 0 ||
-		uniforms[38]![1] <= 0 ||
-		!Number.isFinite(maskR) ||
-		maskR < 0 ||
-		maskR > 1 ||
-		!Number.isFinite(translucencyReject) ||
-		translucencyReject < 0 ||
-		translucencyReject > 1
-	) throw new Error('Grey long-feather coverage requires the visible static source domain');
-
-	const opacity = maskR * uniforms[38]![1];
-	const alpha = sat(opacity * (vertexHidden ? 0 : 1)) * (1 - translucencyReject);
-	// Velocity PS thresholds the un-clamped red-mask product. Its noise and
-	// literal .33722156 final clip reduce to a binary result in this domain.
-	const depthCovered = opacity >= 0.001 && opacity >= uniforms[41]![3];
-	return { alpha, oitEligible: alpha > 0.001, depthCovered };
-}
-
-/** CB5 cloud amount and the authored material threshold gate CLFS by a fourth
- * power. A zero observed gate is not a uniform CLFS texture or a weather switch.
- */
-export function longFeatherCloudGate(cloudAmount: number, materialThreshold: number): number {
-	if (!Number.isFinite(cloudAmount) || !Number.isFinite(materialThreshold)) throw new Error('Invalid native cloud gate');
-
-	const gate = sat(cloudAmount - materialThreshold);
-	return gate * gate * gate * gate;
-}
-
-/** Native color/texture masks in the inactive-player-dye domain. The caller's
- * lightFacing belongs to the editor key light, replacing the UE scene input.
- */
-export function evaluateLongFeatherBase(
-	c: FurnitureLongFeather,
-	uv1Color: RGB,
-	uv2Color: RGB,
-	mask0: RGB,
-	mask1: RGB,
-	vertexBlue: number,
-	lightFacing: number,
-): { base: RGB; ao: number; metalness: number } {
-	const u = c.uniforms;
-	const d0 = uv1Color.map((v) => v + (gray(uv1Color) - v) * u[2]![3]) as RGB;
-	const d1 = uv2Color.map((v) => v + (gray(uv2Color) - v) * u[3]![0]) as RGB;
-	const aoMask = u[9]![3] >= 0.5 ? mask0[1] * vertexBlue + 1 - vertexBlue : mask0[1];
-	const blend = (aoMask * u[10]![0] + u[10]![1]) * (mask1[0] * u[10]![2] + u[10]![3]);
-	const facing = sat(2 * lightFacing);
-	const smooth = facing * facing * (3 - 2 * facing);
-	const base = d0.map((v, i) => {
-		const root = mask0[2] + (1 - mask0[2]) * sat(u[9]![i]!);
-		const color = sat(v * d1[i]! * u[3]![i + 1]!) * root;
-		const shade = u[2]![i]! + smooth * (u[1]![i]! - u[2]![i]!);
-		return color * (shade + blend * (1 - shade));
-	}) as RGB;
-	return { base, ao: aoMask * u[19]![3] + u[20]![0], metalness: sat(mask1[1] * u[36]![0]) };
-}
-
-/** Source PS332..371: magnitude contrast is NOT component-wise contrast;
- * roughness B controls its LOD independently of the final surface roughness.
- */
-export function evaluateLongFeatherMatcap(
-	c: FurnitureLongFeather,
-	sample: RGB,
-	base: RGB,
-	rawMetal: number,
-	roughness: number,
-	ao: number,
-	nv: number,
-): RGB {
-	const u = c.uniforms;
-	const length = Math.hypot(...sample);
-	const amplitude = Math.max(0, length * (u[18]![2] - u[18]![3]) + u[18]![3]) / Math.max(length, 0.0001);
-
-	const r = [
-		1 - roughness,
-		0.0425 - 0.0275 * roughness,
-		1.04 - 0.572 * roughness,
-		-0.04 + 0.022 * roughness,
-	];
-
-	const a = Math.min(r[0]! * r[0]!, 2 ** (-9.28 * nv)) * r[0]! + r[1]!;
-	const ab = [-1.04 * a + r[2]!, 1.04 * a + r[3]!];
-	return sample.map((v, i) => {
-		const b = base[i]!;
-		const polynomial = Math.max(ao, ao * (((2.0404 * b - 0.3324) * ao + (-4.7951 * b + 0.6417)) * ao + 2.7552 * b + 0.6903));
-		const brdf = rawMetal * b * ab[0]! + sat(50 * rawMetal * base[1]) * ab[1]!;
-		return v * amplitude * u[19]![i]! * polynomial * brdf;
-	}) as RGB;
-}
-
 export function createLongFeatherMaterial(c: FurnitureLongFeather, slots: Partial<Record<string, Texture | null>>, source: Material): MeshStandardMaterial {
 	if (!readFurnitureLongFeather(c)) throw new Error('Invalid native long-feather material');
 
@@ -357,18 +240,18 @@ export function createLongFeatherMaterial(c: FurnitureLongFeather, slots: Partia
 	const material = new MeshStandardMaterial({
 		color: new Color(1, 1, 1),
 		map: textures[1],
+		alphaMap: grey ? null : textures[3],
 		normalMap: textures[0],
 		normalScale: new Vector2(1, 1),
 		roughness: 0.9,
 		metalness: 0,
 		transparent: grey,
-		alphaTest: 0,
+		alphaTest: grey ? 0 : c.cutoff,
 		vertexColors: false,
 		side: c.twoSided ? DoubleSide : FrontSide,
 		depthWrite: !grey,
 	});
-	// Transparent DoubleSide otherwise causes Three to submit back/front draws.
-	// This policy intentionally preserves exactly one draw, not a depth pair.
+	// Grey-transmittance feather cards submit a single two-sided draw.
 	material.forceSinglePass = grey;
 	material.defines = { USE_UV1: '', USE_UV2: '' };
 	material.name = source.name;

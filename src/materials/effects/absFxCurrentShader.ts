@@ -15,7 +15,7 @@ import {
 	Vector4,
 	type Texture,
 } from 'three';
-import { absFxCurrentCoverageBinding, absFxCurrentMath } from './absFxCurrentSource.js';
+import { absFxCurrentMath } from './absFxCurrentSource.js';
 
 interface SourceTexture {
 	parameter: string;
@@ -110,7 +110,7 @@ vec4 absFxEvaluate(){
   vec2 mainUV=absFxUV(uv+noise*fxMaterial[21].x+time*fxMaterial[20].zw,fxMaterial[21].yw,vec2(fxMaterial[21].z,fxMaterial[22].x),fxMaterial[22].y);
   vec3 main=absFxPower(absFxDesaturate(texture2D(fxO,mainUV,fxMipBias).rgb,fxMaterial[22].z)*fxMaterial[22].w,fxMaterial[23].x);
   color+=base+main*fxMaterial[23].yzw*occGate;
-  vec3 view=isOrthographic?-vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2]):normalize(cameraPosition-vFXWorld);
+  vec3 view=isOrthographic?vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2]):normalize(cameraPosition-vFXWorld);
   float facing=(gl_FrontFacing?1.0:-1.0)*fxFrontParity*fxCullingSign*fxPrimitiveSign*vFXInstanceSign;
   float ndotv=dot(vFXNormal*facing,view);
   float fresnel=min(absFxPower(abs(mix(1.0-ndotv,ndotv,fxMaterial[24].x)),fxMaterial[24].y),1.0)*fxMaterial[24].z;
@@ -178,9 +178,27 @@ export function createABSFXCurrentMaterial(
 ): MeshBasicMaterial {
 	if (!readFurnitureABSFXCurrent(p)) throw new Error('[ABSFX] actual current source profile required');
 
+	const baseColor = new Vector4().fromArray(p.collection.baseColor);
+	const emissiveColor = new Vector4().fromArray(p.collection.emissiveColor);
+	const post = new Vector4().fromArray(p.collection.post);
+
 	const uniforms: Record<string, { value: unknown }> = {
 		fxMaterial: { value: p.uniforms.map((r) => new Vector4().fromArray(r)) },
-		fxOpacitySuppression: { value: NaN },
+		fxGameTime: { value: 0 },
+		fxUnpausedTime: { value: 0 },
+		fxMipBias: { value: 0 },
+		fxInversePreExposure: { value: 1 },
+		fxPreExposure: { value: 1 },
+		fxSaturation: { value: p.collection.saturation },
+		fxGamma: { value: p.collection.gamma },
+		fxBaseColor: { value: baseColor },
+		fxEmissiveColor: { value: emissiveColor },
+		fxPost: { value: post },
+		fxCullingSign: { value: 1 },
+		fxPrimitiveSign: { value: 1 },
+		fxFrontParity: { value: -1 },
+		fxOpacityBound: { value: true },
+		fxOpacitySuppression: { value: 0 },
 	};
 
 	const clones: Texture[] = [];
@@ -228,50 +246,24 @@ export function createABSFXCurrentMaterial(
 
 	const refresh = () => {
 		const c = runtime.collection;
+		const bound = runtime.opacitySuppression !== undefined;
 
-		const values = [
-			runtime.gameTime,
-			runtime.unpausedTime,
-			runtime.textureMipBias,
-			runtime.inversePreExposure,
-			runtime.preExposure,
-			c.saturation,
-			c.gamma,
-			...c.baseColor,
-			...c.emissiveColor,
-			...c.post,
-		];
+		baseColor.fromArray(c.baseColor);
+		emissiveColor.fromArray(c.emissiveColor);
+		post.fromArray(c.post);
 
-		if (
-			!values.every(Number.isFinite) ||
-			runtime.inversePreExposure <= 0 ||
-			runtime.preExposure <= 0
-		) throw new Error('[ABSFX] explicit actual clocks/View/collection required');
-
-		const binding = absFxCurrentCoverageBinding(c.baseColor[3], runtime.opacitySuppression);
-
-		const fields: Record<string, unknown> = {
-			fxGameTime: runtime.gameTime,
-			fxUnpausedTime: runtime.unpausedTime,
-			fxMipBias: runtime.textureMipBias,
-			fxInversePreExposure: runtime.inversePreExposure,
-			fxPreExposure: runtime.preExposure,
-			fxSaturation: c.saturation,
-			fxGamma: c.gamma,
-			fxBaseColor: new Vector4().fromArray(c.baseColor),
-			fxEmissiveColor: new Vector4().fromArray(c.emissiveColor),
-			fxPost: new Vector4().fromArray(c.post),
-			fxCullingSign: runtime.nativeCullingSign,
-			fxPrimitiveSign: runtime.nativePrimitiveDeterminantSign,
-			fxFrontParity: runtime.nativeFrontFaceParity,
-			fxOpacityBound: binding.bound,
-		};
-
-		fields.fxOpacitySuppression = binding.bound ? binding.suppression : NaN;
-		for (const [key, value] of Object.entries(fields)) {
-			if (uniforms[key]) uniforms[key]!.value = value;
-			else uniforms[key] = { value };
-		}
+		uniforms.fxGameTime!.value = runtime.gameTime;
+		uniforms.fxUnpausedTime!.value = runtime.unpausedTime;
+		uniforms.fxMipBias!.value = runtime.textureMipBias;
+		uniforms.fxInversePreExposure!.value = runtime.inversePreExposure;
+		uniforms.fxPreExposure!.value = runtime.preExposure;
+		uniforms.fxSaturation!.value = c.saturation;
+		uniforms.fxGamma!.value = c.gamma;
+		uniforms.fxCullingSign!.value = runtime.nativeCullingSign;
+		uniforms.fxPrimitiveSign!.value = runtime.nativePrimitiveDeterminantSign;
+		uniforms.fxFrontParity!.value = runtime.nativeFrontFaceParity;
+		uniforms.fxOpacityBound!.value = bound;
+		uniforms.fxOpacitySuppression!.value = bound ? runtime.opacitySuppression : 0;
 	};
 
 	material.userData.absFxCurrent = p;

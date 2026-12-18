@@ -1,20 +1,94 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { MeshBasicMaterial, Scene, Texture, type WebGLRenderer } from 'three';
 import {
+	BufferGeometry,
+	Float32BufferAttribute,
+	Matrix4,
+	Mesh,
+	MeshBasicMaterial,
+	PerspectiveCamera,
+	Scene,
+	ShaderLib,
+	Texture,
+	type WebGLRenderer,
+} from 'three';
+import {
+	createParallaxCardMaterial,
 	parallaxCardOutputBound,
 	readFurnitureParallaxCard,
-	createParallaxCardMaterial,
 	type FurnitureParallaxCard,
+	type ParallaxCardRuntime,
 } from '../../src/materials/effects/parallaxCardShader.js';
 import {
-	parallaxCardSampleColor,
-	type ParallaxCardRuntime,
-} from '../../src/materials/effects/parallaxCardSource.js';
-import { installParallaxCardPreviewContext, notifyParallaxCardPresented } from '../../src/materials/effects/parallaxCardPreview.js';
+	createDeferredParallaxCardPreviewMaterial,
+	installParallaxCardPreviewContext,
+	notifyParallaxCardPresented,
+} from '../../src/materials/effects/parallaxCardPreview.js';
+import {
+	restoreCurrentParallaxCardGeometry,
+	transformCurrentParallaxCardGeometry,
+} from '../../src/materials/effects/parallaxCardCurrentGeometry.js';
 
-const path = process.env.PARALLAX_CARD_PROFILE_EVIDENCE;
-const profile = path ? (JSON.parse(readFileSync(path, 'utf8')) as FurnitureParallaxCard) : null;
+function createV3Profile(): FurnitureParallaxCard {
+	const uniforms = Array.from({ length: 11 }, () => [0, 0, 0, 0]);
+	uniforms[0] = [1, 1, 1, 1];
+	uniforms[1] = [0.5, 0.5, 0.5, 1];
+	uniforms[2] = [0.2, 0.2, 0.2, 1];
+	uniforms[3] = [0.1, 0.1, 0.1, 1];
+	uniforms[4] = [0.4, 0.4, 0.4, 1];
+	uniforms[5] = [0.2, 0.2, 0.2, 1];
+	uniforms[6] = [1, 1, 1, 1];
+	uniforms[7] = [1, 0.25, 0, 1];
+	uniforms[8] = [0, 1, 1, 0.15];
+	uniforms[9] = [0, 0, 0, 0];
+	uniforms[10] = [0, 0, 0, 0];
+
+	return {
+		version: 3,
+		family: 'parallax-card',
+		geometry: 'parallax-card-current-native-frame-v3',
+		coverage: 'native-mask-constant-one-not-character-alpha',
+		sourceOutputBound: 6,
+		nativeViewClamp: 'editor-source-bound-times-pre-exposure',
+		preview: 'parallax-card-v3',
+		scalars: {},
+		colors: {
+			'Emissive Base Color': [1, 1, 1, 1],
+			'Emissive Base Color Night': [0.5, 0.5, 0.5, 1],
+			'Emissive BG Color': [0.2, 0.2, 0.2, 1],
+			'Emissive BG Color Night': [0.1, 0.1, 0.1, 1],
+			'Emissive Character Color': [0.4, 0.4, 0.4, 1],
+			'Emissive Character Color Night': [0.2, 0.2, 0.2, 1],
+			CharacterColor: [1, 1, 1, 1],
+			SelectionColor: [0, 0, 0, 0],
+		},
+		current: { vertexFactory: 'FLocalVertexFactory', uniforms },
+		textures: Object.fromEntries(
+			['D', 'D1', 'T', 'T1', 'O'].map((role) => [
+				role,
+				{
+					parameter: role,
+					sRGB: role === 'D' || role === 'D1',
+					rgbScale: 1,
+					addressX: 'TA_Wrap',
+					addressY: 'TA_Wrap',
+					mipmaps: true,
+					nearest: false,
+					cube: false,
+				},
+			]),
+		),
+	};
+}
+
+function createV3Geometry(profile: FurnitureParallaxCard): BufferGeometry {
+	const geometry = new BufferGeometry();
+	geometry.setAttribute('position', new Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+	geometry.setAttribute('uv', new Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
+	geometry.setAttribute('_card_native_tangent', new Float32BufferAttribute([1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1], 4));
+	geometry.setAttribute('_card_native_normal', new Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1], 3));
+	restoreCurrentParallaxCardGeometry(geometry, profile);
+	return geometry;
+}
 
 describe('actual Parallax source domain and preview boundary', () => {
 	it('requests animation only after a moving card has drawn and stops for hidden or disposed materials', () => {
@@ -25,19 +99,11 @@ describe('actual Parallax source domain and preview boundary', () => {
 		const renderer = {} as WebGLRenderer;
 		const dispose = installParallaxCardPreviewContext(renderer, scene, { invalidate: vi.fn() });
 		const material = new MeshBasicMaterial();
-		const uniforms = Array.from({ length: 11 }, () => [0, 0, 0, 0]);
+		const profile = createV3Profile();
+		const uniforms = profile.current!.uniforms;
 		uniforms[7]![3] = 1;
 		uniforms[8]![1] = 1;
-		material.userData.parallaxCard = {
-			version: 3,
-			family: 'parallax-card',
-			geometry: 'parallax-card-current-native-frame-v3',
-			coverage: 'native-mask-constant-one-not-character-alpha',
-			sourceOutputBound: 6,
-			nativeViewClamp: 'editor-source-bound-times-pre-exposure',
-			current: { vertexFactory: 'FLocalVertexFactory', uniforms },
-			textures: Object.fromEntries(['D', 'D1', 'T', 'T1', 'O'].map(role => [role, { cube: false, rgbScale: 1, sRGB: false }])),
-		};
+		material.userData.parallaxCard = profile;
 		try {
 			notifyParallaxCardPresented(renderer, scene, material);
 			expect(request).not.toHaveBeenCalled();
@@ -67,94 +133,82 @@ describe('actual Parallax source domain and preview boundary', () => {
 		}
 	});
 
-	it.skipIf(!profile)(
-		'proves all normalized-sample corners/TOD/windows and retains unknown native clamp',
-		() => {
-			const p = profile!;
-			expect(readFurnitureParallaxCard(p)).toBe(p);
-			expect(parallaxCardOutputBound(p)).toBe(6);
-			expect(p.nativeViewClamp).toBe('unknown-cb0[318].x');
+	it('compiles shader with safe grazing signedNdotV clamp and preserves output bound math', () => {
+		const profile = createV3Profile();
+		expect(readFurnitureParallaxCard(profile)).toBe(profile);
+		expect(parallaxCardOutputBound({ ...profile, scalars: { 'Noise Intensity': 1 } })).toBeGreaterThan(0);
 
-			const runtime: ParallaxCardRuntime = {
-				gameTime: 431.234,
-				swapLightFactor: 1,
-				materialTextureMipBias: 0,
-				preExposure: 1,
-				outputClamp: 1000,
-				nativeCullingSign: 1,
-				nativePrimitiveDeterminantSign: 1,
-				nativeFrontFaceParity: 1,
-			};
+		const textures = Object.fromEntries(Object.keys(profile.textures).map((role) => [role, new Texture()]));
+		const runtime: ParallaxCardRuntime = {
+			gameTime: 53.1,
+			swapLightFactor: 1,
+			materialTextureMipBias: 0,
+			preExposure: 1,
+			outputClamp: 6,
+			nativeCullingSign: 1,
+			nativePrimitiveDeterminantSign: 1,
+			nativeFrontFaceParity: -1,
+		};
 
-			for (let corners = 0; corners < 64; corners++)
-				for (const tod of [-2, 0, 0.25, 0.75, 1, 2])
-					for (const tile of [
-						[0.5, 0.5],
-						[-0.5, 0.5],
-						[1, 0.5],
-					] as [number, number][]) {
-						const bit = (i: number) => (corners >> i) & 1;
-						const rgb = (i: number) => [bit(i), bit(i), bit(i)] as [number, number, number];
+		const material = createParallaxCardMaterial(profile, textures, runtime, () => {});
+		const shader = {
+			uniforms: {} as Record<string, { value: unknown }>,
+			vertexShader: ShaderLib.basic.vertexShader,
+			fragmentShader: ShaderLib.basic.fragmentShader,
+		};
+		material.onBeforeCompile(shader as never, {} as never);
 
-						const samples = {
-							bg: rgb(0),
-							bgEmissive: rgb(1),
-							character: [bit(2), bit(2), bit(2), bit(3)] as [number, number, number, number],
-							characterEmissive: rgb(4),
-							noiseR: bit(5),
-						};
+		expect(shader.fragmentShader).toContain('float safeNdotV=signedNdotV>=0.0?max(signedNdotV,1e-3):min(signedNdotV,-1e-3);');
+		expect(shader.fragmentShader).toContain('cardDepthBG/safeNdotV');
+		expect(shader.fragmentShader).toContain('cardDepth/safeNdotV');
+		expect(shader.fragmentShader).not.toContain('/signedNdotV');
+		expect(shader.vertexShader).toContain('attribute vec4 cardNativeTangent; attribute vec3 cardNativeNormal;');
+		expect(material.alphaTest).toBe(0);
+		expect(material.transparent).toBe(false);
 
-						const raw = parallaxCardSampleColor(p.colors, samples, tile, p.scalars['Noise Intensity']!, { ...runtime, swapLightFactor: tod });
-						expect(raw.slice(0, 3).every((x) => x >= 0 && x <= 6)).toBe(true);
-						expect(
-							parallaxCardSampleColor(p.colors, samples, tile, 1, {
-								...runtime,
-								swapLightFactor: tod,
-								outputClamp: 6,
-							}),
-						).toEqual(raw);
-					}
+		material.dispose();
+		Object.values(textures).forEach((texture) => texture.dispose());
+	});
 
-			const over = structuredClone(p);
-			over.colors['Emissive BG Color'][1] = 7;
-			expect(readFurnitureParallaxCard(over)).toBeNull();
+	it('handles non-uniform scale in geometry baking and preview draws without orthogonality throws', () => {
+		const profile = createV3Profile();
+		const geometry = createV3Geometry(profile);
+		const textures = Object.fromEntries(Object.keys(profile.textures).map((role) => [role, new Texture()]));
 
-			const negative = structuredClone(p);
-			negative.scalars['Noise Intensity'] = -1;
-			expect(readFurnitureParallaxCard(negative)).toBeNull();
+		const nonUniform = new Matrix4().makeScale(2, 0.5, 3);
+		expect(() => transformCurrentParallaxCardGeometry(geometry, nonUniform)).not.toThrow();
 
-			const fakeNative = structuredClone(p);
-			fakeNative.nativeViewClamp = '65504';
-			expect(readFurnitureParallaxCard(fakeNative)).toBeNull();
-		},
-	);
+		const scene = new Scene();
+		const renderer = {
+			info: { render: { frame: 4 } },
+			getRenderTarget: () => null,
+		} as unknown as WebGLRenderer;
+		const disposeContext = installParallaxCardPreviewContext(renderer, scene, {
+			invalidate: vi.fn(),
+			clock: () => 12.5,
+			swapLightFactor: () => 0.75,
+		});
 
-	it.skipIf(!profile)(
-		'retains tangent declaration and direct source-alpha coverage in shader factory',
-		() => {
-			const p = profile!;
-			const textures = Object.fromEntries(Object.keys(p.textures).map((role) => [role, new Texture()]));
+		const material = createDeferredParallaxCardPreviewMaterial(profile, textures);
+		const mesh = new Mesh(geometry, material);
+		mesh.scale.set(2.5, 0.4, 1.75);
+		mesh.updateMatrixWorld(true);
+		const camera = new PerspectiveCamera();
+		camera.updateMatrixWorld(true);
 
-			const runtime: ParallaxCardRuntime = {
-				gameTime: 53.1,
-				swapLightFactor: 1,
-				materialTextureMipBias: 0,
-				preExposure: 1,
-				outputClamp: 6,
-				nativeCullingSign: 1,
-				nativePrimitiveDeterminantSign: 1,
-				nativeFrontFaceParity: -1,
-			};
-
-			const material = createParallaxCardMaterial(p, textures, runtime, () => {});
-			expect(material.defines.USE_TANGENT).toBe('');
-			expect(material.alphaTest).toBe(0);
-			expect(material.transparent).toBe(false);
-			expect(material.userData.parallaxCardUniforms.cardO.value.colorSpace).toBe(material.userData.parallaxCardUniforms.cardD.value.colorSpace);
+		try {
+			expect(() =>
+				Reflect.apply(material.onBeforeRender, material, [renderer, scene, camera, geometry, mesh, null]),
+			).not.toThrow();
+			expect(material.userData.parallaxCardUniforms.cardGameTime.value).toBe(Math.fround(12.5));
+			expect(material.userData.parallaxCardUniforms.cardSwapLightFactor.value).toBe(0.75);
+		} finally {
+			disposeContext();
 			material.dispose();
+			geometry.dispose();
 			Object.values(textures).forEach((texture) => texture.dispose());
-		},
-	);
+		}
+	});
 
 	it('ready provider is scene-scoped, has no idle scheduling, cancels on dispose and accepts ready replacement', () => {
 		const request = vi.fn(() => 73);

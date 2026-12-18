@@ -117,7 +117,7 @@ export function readFurnitureSurfaceExtra(value: unknown): FurnitureSurfaceExtra
 	return surface;
 }
 
-/** Original TEXCOORD indices; never accept a synthesized UV as source proof. */
+/** Return sorted active TEXCOORD channel indices required by a SurfaceExtra profile. */
 export function surfaceExtraUVChannels(surface: FurnitureSurfaceExtra): number[] {
 	const channels = new Set([0]);
 	surface.detail?.uvWeights.forEach((weight, index) => {
@@ -171,13 +171,47 @@ export function applySurfaceExtraShader(
 	const detailMap = own(detail, 'N1');
 	const rainbowMap = own(rainbow, 'T1');
 	const aoMap = own(auxAO, 'O1');
+	const detailWeights = surface.detail?.uvWeights ?? [0, 0, 0, 0];
+	const useDetailUv0 = Boolean(surface.detail && detailWeights[0] !== 0);
+	const useDetailUv1 = Boolean(surface.detail && detailWeights[1] !== 0);
+	const useDetailUv2 = Boolean(surface.detail && detailWeights[2] !== 0);
+	const useDetailUv3 = Boolean(surface.detail && detailWeights[3] !== 0);
+	const needUv1 = useDetailUv1 || Boolean(surface.auxAO) || surface.core.tintUvBlend !== 0;
+	const needUv2 = useDetailUv2;
+	const needUv3 = useDetailUv3;
+	const activeUvMask = [
+		needUv1 ? 1 : 0,
+		needUv2 ? 1 : 0,
+		needUv3 ? 1 : 0,
+		useDetailUv0 ? 1 : 0,
+		useDetailUv1 ? 1 : 0,
+		useDetailUv2 ? 1 : 0,
+		useDetailUv3 ? 1 : 0,
+		surface.core.tintUvBlend !== 0 ? 1 : 0,
+	].join('');
+	const uvDecls = [
+		needUv1 ? '#ifndef USE_UV1\nattribute vec2 uv1;\n#endif' : '',
+		needUv3 ? '#ifndef USE_UV3\nattribute vec2 uv3;\n#endif' : '',
+	].filter(Boolean).join('\n');
+	const detailTerms = [
+		useDetailUv0 ? 'uv * extraDetailWeights.x' : '',
+		useDetailUv1 ? 'uv1 * extraDetailWeights.y' : '',
+		useDetailUv2 ? 'uv2 * extraDetailWeights.z' : '',
+		useDetailUv3 ? 'uv3 * extraDetailWeights.w' : '',
+	].filter(Boolean);
+	const detailUvExpr = detailTerms.length ? `(${detailTerms.join(' + ')}) * extraDetailScale` : 'vec2(0.0)';
+	const aoUvExpr = surface.auxAO ? 'uv1 * extraAOScale + extraAOOffset' : 'vec2(0.0)';
+	const tintUvReplacement = surface.core.tintUvBlend !== 0
+		? 'vSurfaceTintUv = mix(vSurfaceUv, uv1, homeTintUvBlend);'
+		: 'vSurfaceTintUv = vSurfaceUv;';
+
 	material.onBeforeCompile = (shader, renderer) => {
 		coreCompile.call(material, shader, renderer);
 		shader.uniforms.extraDetailMap = { value: detailMap };
 		shader.uniforms.extraRainbowMap = { value: rainbowMap };
 		shader.uniforms.extraAOMap = { value: aoMap };
 		shader.uniforms.extraDetailWeights = {
-			value: new Vector4(...(surface.detail?.uvWeights ?? [0, 0, 0, 0])),
+			value: new Vector4(...detailWeights),
 		};
 		shader.uniforms.extraDetailScale = {
 			value: new Vector2(...(surface.detail?.uvScale ?? [1, 1])),
@@ -203,13 +237,7 @@ export function applySurfaceExtraShader(
 		shader.vertexShader = shader.vertexShader
 			.replace(
 				'#include <common>',
-				`#include <common>
-#ifndef USE_UV1
-attribute vec2 uv1;
-#endif
-#ifndef USE_UV3
-attribute vec2 uv3;
-#endif
+				`#include <common>${uvDecls ? `\n${uvDecls}` : ''}
 uniform vec4 extraDetailWeights;
 uniform vec2 extraDetailScale;
 uniform float extraAOScale;
@@ -220,13 +248,15 @@ varying vec2 vExtraAOUv;`,
 			.replace(
 				'#include <begin_vertex>',
 				`#include <begin_vertex>
-vExtraDetailUv = (uv * extraDetailWeights.x + uv1 * extraDetailWeights.y + uv2 * extraDetailWeights.z + uv3 * extraDetailWeights.w) * extraDetailScale;
-vExtraAOUv = uv1 * extraAOScale + extraAOOffset;`,
+vExtraDetailUv = ${detailUvExpr};
+vExtraAOUv = ${aoUvExpr};`,
 			)
 			.replace(
 				'vSurfaceTintUv = mix(vSurfaceUv, uv2, homeTintUvBlend);',
-				'vSurfaceTintUv = mix(vSurfaceUv, uv1, homeTintUvBlend);',
+				tintUvReplacement,
 			);
+		if (!needUv2)
+			shader.vertexShader = shader.vertexShader.replace('#ifndef USE_UV2\nattribute vec2 uv2;\n#endif\n', '');
 		shader.fragmentShader = shader.fragmentShader.replace(
 			'#include <common>',
 			`#include <common>
@@ -274,7 +304,7 @@ ${normalMarker}`,
 			// cb0[17] is ViewToTranslatedWorld row 1: camera-up. Work in view
 			// coordinates so this basis follows roll without an extra world matrix.
 			const rainbowCode = `
-vec3 extraView = normalize(vViewPosition);
+vec3 extraView = isOrthographic ? vec3(0.0, 0.0, 1.0) : normalize(vViewPosition);
 vec3 extraRight = normalize(cross(extraView, vec3(0.0, 1.0, 0.0)));
 vec3 extraUp = normalize(cross(-extraView, extraRight));
 vec3 extraReflected = reflect(-extraView, normal);
@@ -294,6 +324,6 @@ diffuseColor.rgb = clamp(mix(furnitureSurfaceBase, extraRainbowColorSample, extr
 			shader.fragmentShader = shader.fragmentShader.replace(marker, `${rainbowCode}\n${marker}`);
 		}
 	};
-	material.customProgramCacheKey = () => `${coreCacheKey}_extra_v2_${!!surface.detail}_${!!surface.rainbow}_${!!surface.auxAO}`;
+	material.customProgramCacheKey = () => `${coreCacheKey}_extra_v2_${!!surface.detail}_${!!surface.rainbow}_${!!surface.auxAO}_uv${activeUvMask}`;
 	material.needsUpdate = true;
 }

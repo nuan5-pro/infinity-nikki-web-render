@@ -67,7 +67,7 @@ float dripBasis = inversesqrt(max(max(dot(dripT, dripT), dot(dripB, dripB)), 0.0
 vec2 dripWaveUV = vDripUv * dripWave.xy + vec2(0.0, -dripTime * dripWave.w);
 vec2 dripWaveRG = (texture2D(dripNMap, dripWaveUV).rg * 2.0 - 1.0) * dripWave.z;
 dripWaveRG.x += -dripOffset.x / max(dripRadius, 0.0001) * dripShapeMask * 0.4;
-vec3 dripMapped = normalize(dripN + (dripT * dripWaveRG.x - dripB * dripWaveRG.y) * dripBasis);
+vec3 dripMapped = normalize(dripN + (dripT * dripWaveRG.x + dripB * dripWaveRG.y) * dripBasis);
 
 vec2 dripPaintUV = (vDripUv + dripWaveRG * dripPaint.w * dripShapeMask) * dripPaint.xy;
 vec3 dripPaintRGB = texture2D(dripDMap, dripPaintUV).rgb * mix(vec3(1.0), dripPaintTint, dripPaint.z);
@@ -99,7 +99,7 @@ export function createEffectDrippingMaterial(p: FurnitureEffectDripping, inputs:
 		const context = getEditorMaterialPreviewContext(renderer, scene);
 		clock.value = context.clock();
 		day.value = context.lighting().tod.swapLightFactor;
-		light.value.fromArray(p.lightDirection).multiply(new Vector3(1, -1, 1)).transformDirection(camera.matrixWorldInverse);
+		light.value.set(p.lightDirection[0], -p.lightDirection[1], p.lightDirection[2]).transformDirection(camera.matrixWorldInverse);
 		if (p.response[2] !== 0 && !renderer.getRenderTarget() && object.visible) context.draw();
 	};
 	material.customProgramCacheKey = () => 'furniture-dripping-analytic-v1';

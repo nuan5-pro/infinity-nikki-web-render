@@ -10,6 +10,7 @@ import {
 	type Texture,
 } from 'three';
 import { nativeSpecular } from '../nativeSpecular.js';
+import { readTextureInputs } from '../textureInputs.js';
 import {
 	readFurnitureSurfaceLampPreview,
 	surfaceLampPreviewMembership,
@@ -20,7 +21,6 @@ import { installInteractGlint, readInteractGlint, type SurfaceInteractGlint } fr
 
 const surfaceFamilies = [
 	'home-opaque-hbc',
-	'home-cloth',
 	'opaque-standard',
 	'opaque-lightmass',
 	'opaque-color',
@@ -169,7 +169,7 @@ export function readFurnitureSurface(value: unknown): FurnitureSurface | null {
 		) return null;
 	} else if (surface.translucent !== undefined) return null;
 
-	const staticSurfaceCore = surface.family === 'home-opaque-hbc' || surface.family === 'home-cloth';
+	const staticSurfaceCore = surface.family === 'home-opaque-hbc';
 	if (!staticSurfaceCore || surface.textureSRGB !== undefined) {
 		if (
 			!Array.isArray(surface.textureSRGB) ||
@@ -327,9 +327,9 @@ export function applySurfaceShader(material: MeshStandardMaterial, surface: Furn
 		surface.family === 'opaque-hbc' ||
 		surface.family === 'home-hbc';
 	const postTint = surface.family === 'home-opaque-pattern' || surface.family === 'home-opaque-multiply' || !!surface.interactGlint;
-	const staticSurfaceCore = surface.family === 'home-opaque-hbc' || surface.family === 'home-cloth';
-	const opaque = surface.family !== 'home-cloth';
+	const staticSurfaceCore = surface.family === 'home-opaque-hbc';
 	const coverage = surface.coverage === 'diffuse-alpha';
+	const nativeNormal = readTextureInputs(material.userData)?.N?.normalEncoding === 'native-rg';
 	const emissive = !!surface.emissiveCore && !!surface.emissiveOuter && !!surface.emissiveParams;
 	const vertexEmissive = surface.vertexEmissive === 'source-blue';
 	const lamp = surface.lamp;
@@ -524,7 +524,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, tinted, tintMask);`
 }
 ${postTint ? 'diffuseColor.rgb *= homeColor;' : ''}
 furnitureSurfaceBase = diffuseColor.rgb;
-${opaque ? 'diffuseColor.rgb = clamp(diffuseColor.rgb, 0.0, 1.0);' : ''}
+diffuseColor.rgb = clamp(diffuseColor.rgb, 0.0, 1.0);
 #include <color_fragment>
 ${
 	staticSurfaceCore
@@ -561,7 +561,7 @@ diffuseColor.a = 1.0;
 				ShaderChunk.normal_fragment_maps.replace(
 					'vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;',
 					`vec2 normalRG = texture2D(normalMap, vSurfaceUv * homeNormalUvScale).rg * 2.0 - 1.0;
-vec3 mapN = vec3(normalRG, sqrt(max(1.0 - dot(normalRG, normalRG), 0.0)));` +
+${nativeNormal ? 'normalRG.y = -normalRG.y;\n' : ''}vec3 mapN = vec3(normalRG, sqrt(max(1.0 - dot(normalRG, normalRG), 0.0)));` +
 						(surface.interactGlint ? '\ninteractNormalSlope = clamp(dot(normalRG, normalRG), 0.0, 1.0);' : '') +
 						(staticSurfaceCore
 							? ''
@@ -601,7 +601,7 @@ totalEmissiveRadiance = max(sourceEmission * homeEmissiveParams.z, vec3(0.0));`,
 		}
 	};
 	material.customProgramCacheKey = () =>
-		`furniture_surface_v5_${surface.family}_${!!orm}_${!!tint}_${coverage}_${!!surface.specular}_${emissive}_${vertexEmissive}_${!!lamp}_${surface.hbcEmission !== undefined}_${!!surface.homeHbcBaseEmission}`;
+		`furniture_surface_v5_${surface.family}_${!!orm}_${!!tint}_${coverage}_${!!surface.specular}_${emissive}_${vertexEmissive}_${!!lamp}_${surface.hbcEmission !== undefined}_${!!surface.homeHbcBaseEmission}${nativeNormal ? '_native_rg' : ''}`;
 	if (surface.interactGlint) installInteractGlint(material, surface.interactGlint, glintMap);
 	material.needsUpdate = true;
 }

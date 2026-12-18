@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MeshStandardMaterial, Texture } from 'three';
+import { createLightmassBodyMaterial } from '../../src/materials/surface/lightmassBodyShader.js';
 import {
 	createLightmassCurrentMaterial,
 	readLightmassCurrent,
@@ -54,6 +55,26 @@ describe('current Lightmass editor component core', () => {
 		expect(m.userData.lightmassCurrent).toEqual(current);
 		expect(m.customProgramCacheKey()).toBe('native_lightmass_current_v1');
 		m.dispose();
+		textures.forEach((t) => t.dispose());
+	});
+
+	it('flips native-rg normal Y on glTF tangent space in lightmassBodyShader', () => {
+		const textures = [new Texture(), new Texture(), new Texture()];
+		const body = createLightmassBodyMaterial(
+			{ ...current, family: 'lightmass-body' },
+			textures[0]!,
+			textures[1]!,
+			textures[2]!,
+			new MeshStandardMaterial(),
+		);
+		const shader = {
+			uniforms: {},
+			fragmentShader:
+				'#include <common>\n#include <map_fragment>\n#include <roughnessmap_fragment>\n#include <metalnessmap_fragment>\n#include <normal_fragment_maps>\n#include <aomap_fragment>\n#include <emissivemap_fragment>',
+		};
+		body.onBeforeCompile(shader as never, {} as never);
+		expect(shader.fragmentShader).toContain('bodyXY.y = -bodyXY.y;');
+		body.dispose();
 		textures.forEach((t) => t.dispose());
 	});
 });

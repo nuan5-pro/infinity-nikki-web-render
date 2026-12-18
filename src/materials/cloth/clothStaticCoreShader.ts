@@ -128,10 +128,10 @@ vec3 csRainbow=texture2D(csC,csRainbowUV).rgb*csRainbow_Color_A_EmissiveIntensit
 float csRainbowMask=texture2D(csM,vClothMainUV/clothMainScale).r;
 `;
 
-const colourCore = (translucent: boolean) => /* glsl */ `
+const colourCore = (translucent: boolean, provedFace: boolean) => /* glsl */ `
 ${translucent ? '' : rainbowCore}
 vec2 csUV=vClothMainUV/clothMainScale;
-vec2 csParallax=vec2(dot(tbn[0],clothView),dot(tbn[1],clothView))*csGlint_HeightRatio*(csGlint_TextureDepth-.5);
+vec2 csParallax=vec2(dot(tbn[0],clothView),dot(tbn[1],clothView))*vec2(sign(normalScale.x),-sign(normalScale.y))*csGlint_HeightRatio*(csGlint_TextureDepth-.5);
 vec2 csGlintUV=csUV*csGlint_TextureTiling+csParallax;
 vec2 csGlintFirstRG=texture2D(csD1,csGlintUV).rg;
 vec2 csGlintRG=texture2D(csD1,csGlintUV+csCameraNativeDirection.xy*csGlint_ShiningSpeed).rg;
@@ -141,7 +141,7 @@ vec3 csGlint=pow(csChannels.x,csGlint_Size1)*csGlint_Color1.rgb*csGlint_Color1.a
 // These two compiled programs have different mask coordinate expressions.
 csGlint*=texture2D(csO1,${translucent ? 'csUV' : 'vec2(0)'}).r;
 vec3 csGlintMap=mix(mapN,vec3(0,0,1),csGlint_NormalFlatten);
-vec3 csGlintNormal=(tbn*csGlintMap)*faceDirection;
+vec3 csGlintNormal=normalize(tbn*csGlintMap)${provedFace ? '*faceDirection' : ''};
 vec3 csLight=vec3(0,0,1),csLightColor=vec3(.12);
 #if NUM_DIR_LIGHTS > 0
 csLight=directionalLights[0].direction;
@@ -255,7 +255,7 @@ export function createClothStaticCoreMaterial(
 		shader.fragmentShader =
 			uniforms +
 			shader.fragmentShader
-				.replace('diffuseColor.rgb = clamp(clothShadowBase + clothEdge, 0.0, 1.0);', colourCore(translucent))
+				.replace('diffuseColor.rgb = clamp(clothShadowBase + clothEdge, 0.0, 1.0);', colourCore(translucent, profile.cloth.normalFaceSign !== undefined))
 				.replace(
 					'// Native edge/aniso emission alpha can be negative.',
 					`totalEmissiveRadiance += ${translucent ? '' : 'csRainbow*csRainbowMask*csRainbow_Color_A_EmissiveIntensity_.a+'}csGlint*csGlint_TotalEmissiveControl;

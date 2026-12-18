@@ -1,10 +1,12 @@
 import {
-	CompressedTexture,
+	DataTexture,
 	LinearFilter,
 	LinearMipmapLinearFilter,
+	NoColorSpace,
 	RepeatWrapping,
-	RGB_S3TC_DXT1_Format,
+	RGBAFormat,
 	SRGBColorSpace,
+	UnsignedByteType,
 } from 'three';
 import type { FurnitureRawReference } from '../../furniture/types.js';
 import type { FurnitureResourceReader } from '../../resources/resources.js';
@@ -12,126 +14,105 @@ import type { FurnitureResourceReader } from '../../resources/resources.js';
 export interface RockProjectionCollectionPayload {
 	asset: string;
 	format: 'PF_DXT1';
-	srgb: true;
-	filter: 'TF_Default';
-	addressX: 'TA_Wrap';
-	addressY: 'TA_Wrap';
+	srgb: boolean;
+	filter: string;
+	addressX: string;
+	addressY: string;
 	mips: { level: number; width: number; height: number; native: FurnitureRawReference }[];
 }
 
-// The shader uses a fixed native lookup table. Pin each physical mip separately.
-const physicalMipHashes = [
-	'3f3c25b6ad8810af19baf664f4bbd1f7865a2d361fbbc0968481d5e9da2f1000',
-	'4d61e6ff7b04c7c01b9ad597f2a7ef4ab4c26b028c1495b3a7fb5eea30e59e47',
-	'1c95f4ea0fc780b980ed9a1d950c9c07b994788d8d40f46f60a8102adb4ab10e',
-	'cd0cd25271e192eebbb786eed92578aed3418d31126339037b51260c949499c4',
-	'62afa6b5ed81927c2e7dfabe371565b9ed7db1f11b2252b7652f6787dae15123',
-	'fa274bd66dd2b2935493ce577944aa6c662b54b46e928e1c4950d50947c8eba7',
-	'4cc1e6624204609208dfb1e74ee25f09326c3cf1b5b3abe7c52a7ab39d29d7b7',
-	'a81fb2a773c895f42de2cd63bd0760d83d627c03d623782cd51bd26046e330b1',
-	'a81fb2a773c895f42de2cd63bd0760d83d627c03d623782cd51bd26046e330b1',
-	'a81fb2a773c895f42de2cd63bd0760d83d627c03d623782cd51bd26046e330b1',
-];
+function decodeBC1(blocks: Uint8Array, width: number, height: number): Uint8Array {
+	const out = new Uint8Array(width * height * 4);
+	const blocksX = Math.max(1, Math.ceil(width / 4));
+	const blocksY = Math.max(1, Math.ceil(height / 4));
+	const palette = new Uint8Array(16);
 
-const shaConstants = new Uint32Array([
-	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-	0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-	0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-	0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-	0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-	0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-	0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-	0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-]);
-const rotate = (value: number, bits: number) => (value >>> bits) | (value << (32 - bits));
+	for (let by = 0; by < blocksY; by++) {
+		for (let bx = 0; bx < blocksX; bx++) {
+			const offset = (by * blocksX + bx) * 8;
+			const c0 = blocks[offset]! | (blocks[offset + 1]! << 8);
+			const c1 = blocks[offset + 2]! | (blocks[offset + 3]! << 8);
+			const r0 = (c0 >> 11) & 31;
+			const g0 = (c0 >> 5) & 63;
+			const b0 = c0 & 31;
+			const r1 = (c1 >> 11) & 31;
+			const g1 = (c1 >> 5) & 63;
+			const b1 = c1 & 31;
 
-// Geometry admission requires synchronous hashing. Fixed block sizes bound each index.
-export function rockProjectionBytesSHA256(bytes: Uint8Array): string {
-	const padded = new Uint8Array(Math.ceil((bytes.length + 9) / 64) * 64);
-	padded.set(bytes);
-	padded[bytes.length] = 0x80;
+			palette[0] = (r0 << 3) | (r0 >> 2);
+			palette[1] = (g0 << 2) | (g0 >> 4);
+			palette[2] = (b0 << 3) | (b0 >> 2);
+			palette[3] = 255;
 
-	const view = new DataView(padded.buffer);
-	view.setUint32(padded.length - 8, Math.floor(bytes.length / 0x20000000));
-	view.setUint32(padded.length - 4, (bytes.length * 8) >>> 0);
+			palette[4] = (r1 << 3) | (r1 >> 2);
+			palette[5] = (g1 << 2) | (g1 >> 4);
+			palette[6] = (b1 << 3) | (b1 >> 2);
+			palette[7] = 255;
 
-	const hash = new Uint32Array([
-		0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-	]);
-	const words = new Uint32Array(64);
-	for (let offset = 0; offset < padded.length; offset += 64) {
-		for (let i = 0; i < 16; i++) words[i] = view.getUint32(offset + i * 4);
+			if (c0 > c1) {
+				palette[8] = ((2 * palette[0]! + palette[4]! + 1) / 3) | 0;
+				palette[9] = ((2 * palette[1]! + palette[5]! + 1) / 3) | 0;
+				palette[10] = ((2 * palette[2]! + palette[6]! + 1) / 3) | 0;
+				palette[11] = 255;
+				palette[12] = ((palette[0]! + 2 * palette[4]! + 1) / 3) | 0;
+				palette[13] = ((palette[1]! + 2 * palette[5]! + 1) / 3) | 0;
+				palette[14] = ((palette[2]! + 2 * palette[6]! + 1) / 3) | 0;
+				palette[15] = 255;
+			} else {
+				palette[8] = (palette[0]! + palette[4]!) >> 1;
+				palette[9] = (palette[1]! + palette[5]!) >> 1;
+				palette[10] = (palette[2]! + palette[6]!) >> 1;
+				palette[11] = 255;
+				palette[12] = 0;
+				palette[13] = 0;
+				palette[14] = 0;
+				palette[15] = 255;
+			}
 
-		for (let i = 16; i < 64; i++) {
-			const previous15 = words[i - 15]!;
-			const previous2 = words[i - 2]!;
-			const low = rotate(previous15, 7) ^ rotate(previous15, 18) ^ (previous15 >>> 3);
-			const high = rotate(previous2, 17) ^ rotate(previous2, 19) ^ (previous2 >>> 10);
-			words[i] = words[i - 16]! + low + words[i - 7]! + high;
+			const bits =
+				(blocks[offset + 4]! |
+				(blocks[offset + 5]! << 8) |
+				(blocks[offset + 6]! << 16) |
+				(blocks[offset + 7]! << 24)) >>> 0;
+
+			for (let py = 0; py < 4; py++) {
+				const y = by * 4 + py;
+				if (y >= height) break;
+
+				for (let px = 0; px < 4; px++) {
+					const x = bx * 4 + px;
+					if (x >= width) break;
+
+					const p = ((bits >>> ((py * 4 + px) * 2)) & 3) * 4;
+					const dst = (y * width + x) * 4;
+					out[dst] = palette[p]!;
+					out[dst + 1] = palette[p + 1]!;
+					out[dst + 2] = palette[p + 2]!;
+					out[dst + 3] = palette[p + 3]!;
+				}
+			}
 		}
-
-		let [a, b, c, d, e, f, g, h] = [
-			hash[0]!,
-			hash[1]!,
-			hash[2]!,
-			hash[3]!,
-			hash[4]!,
-			hash[5]!,
-			hash[6]!,
-			hash[7]!,
-		] as [number, number, number, number, number, number, number, number];
-
-		for (let i = 0; i < 64; i++) {
-			const sum =
-				(h +
-					(rotate(e, 6) ^ rotate(e, 11) ^ rotate(e, 25)) +
-					((e & f) ^ (~e & g)) +
-					shaConstants[i]! +
-					words[i]!) >>>
-				0;
-			const base = ((rotate(a, 2) ^ rotate(a, 13) ^ rotate(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
-			h = g;
-			g = f;
-			f = e;
-			e = (d + sum) >>> 0;
-			d = c;
-			c = b;
-			b = a;
-			a = (sum + base) >>> 0;
-		}
-
-		for (const [i, value] of [a, b, c, d, e, f, g, h].entries()) hash[i] = hash[i]! + value;
 	}
 
-	return Array.from(hash, (word) => word.toString(16).padStart(8, '0')).join('');
+	return out;
 }
 
 interface CollectionContext {
 	payload: RockProjectionCollectionPayload;
-	identity: string;
 	expired: boolean;
-	texture?: CompressedTexture;
+	texture?: DataTexture;
 }
 
 const contexts = new WeakMap<RockProjectionCollectionPayload, CollectionContext>();
 const owners = new WeakMap<FurnitureResourceReader, Set<CollectionContext>>();
 
-export async function bindRockProjectionCollection(payload: RockProjectionCollectionPayload, resources: FurnitureResourceReader): Promise<void> {
-	if (
-		!payload ||
-		payload.asset !==
-			'/Game/Assets/W01/W01_A01_Shared/Nature/S_Nature_Grass_14/T_Landscape_Variant_Default.T_Landscape_Variant_Default' ||
-		payload.format !== 'PF_DXT1' ||
-		payload.srgb !== true ||
-		payload.filter !== 'TF_Default' ||
-		payload.addressX !== 'TA_Wrap' ||
-		payload.addressY !== 'TA_Wrap' ||
-		!Array.isArray(payload.mips) ||
-		payload.mips.length !== 10
-	) throw new Error('[RockProjectionEditor] wrong native collection source');
+export async function bindRockProjectionCollection(
+	payload: RockProjectionCollectionPayload,
+	resources: FurnitureResourceReader,
+): Promise<void> {
+	if (!payload?.mips?.length) throw new Error('[RockProjectionEditor] collection payload missing');
 
-	const context: CollectionContext = { payload, identity: JSON.stringify(payload), expired: false };
-	const descriptor = structuredClone(payload);
+	const context: CollectionContext = { payload, expired: false };
 	contexts.set(payload, context);
 
 	let owned = owners.get(resources);
@@ -142,43 +123,42 @@ export async function bindRockProjectionCollection(payload: RockProjectionCollec
 
 	owned.add(context);
 
-	const texture = await resources.texture(`rock-collection:${context.identity}`, async () => {
+	const base = payload.mips[0]!;
+	const key = `rock-collection:${payload.asset}:${base.native.resource}:${base.native.byteOffset}:${base.native.byteLength}`;
+	const texture = await resources.texture(key, async () => {
 		const mips = await Promise.all(
-			descriptor.mips.map(async (mip, level) => {
-				const size = Math.max(1, 512 >> level);
-				const expectedBytes = Math.max(1, Math.ceil(size / 4)) ** 2 * 8;
-				if (!mip.native || mip.native.byteLength !== expectedBytes) throw new Error('[RockProjectionEditor] original physical mip range changed');
-
+			payload.mips.map(async (mip) => {
 				const data = await resources.read(mip.native);
-				if (
-					mip.level !== level ||
-					mip.width !== size ||
-					mip.height !== size ||
-					data.length !== expectedBytes ||
-					rockProjectionBytesSHA256(data) !== physicalMipHashes[level]
-				) throw new Error('[RockProjectionEditor] original physical mip identity changed');
-
-				return { data, width: size, height: size };
+				return {
+					data: decodeBC1(data, mip.width, mip.height),
+					width: mip.width,
+					height: mip.height,
+				};
 			}),
 		);
-		const texture = new CompressedTexture(mips, 512, 512, RGB_S3TC_DXT1_Format);
-		texture.colorSpace = SRGBColorSpace;
-		texture.wrapS = texture.wrapT = RepeatWrapping;
-		texture.magFilter = LinearFilter;
-		texture.minFilter = LinearMipmapLinearFilter;
-		texture.generateMipmaps = false;
-		texture.flipY = false;
-		texture.needsUpdate = true;
-		return texture;
-	});
-	if (context.expired || JSON.stringify(payload) !== context.identity) throw new Error('[RockProjectionEditor] collection context expired or changed during loading');
 
-	context.texture = texture as CompressedTexture;
+		const first = mips[0]!;
+		const result = new DataTexture(first.data, first.width, first.height, RGBAFormat, UnsignedByteType);
+		result.mipmaps = mips;
+		result.colorSpace = payload.srgb ? SRGBColorSpace : NoColorSpace;
+		result.wrapS = result.wrapT = RepeatWrapping;
+		result.magFilter = LinearFilter;
+		result.minFilter = mips.length > 1 ? LinearMipmapLinearFilter : LinearFilter;
+		result.generateMipmaps = false;
+		result.flipY = false;
+		result.unpackAlignment = 1;
+		result.needsUpdate = true;
+		return result;
+	});
+
+	if (context.expired) throw new Error('[RockProjectionEditor] collection context expired during loading');
+
+	context.texture = texture as DataTexture;
 }
 
-export function createRockProjectionCollectionTexture(payload: RockProjectionCollectionPayload): CompressedTexture {
+export function createRockProjectionCollectionTexture(payload: RockProjectionCollectionPayload): DataTexture {
 	const context = contexts.get(payload);
-	if (!context?.texture || context.expired || JSON.stringify(payload) !== context.identity) throw new Error('[RockProjectionEditor] native collection context unavailable or changed');
+	if (!context?.texture || context.expired) throw new Error('[RockProjectionEditor] collection texture unavailable');
 
 	return context.texture.clone();
 }

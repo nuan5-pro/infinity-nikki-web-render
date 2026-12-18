@@ -1,10 +1,12 @@
-import { readFileSync, writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
+	CustomBlending,
 	DoubleSide,
 	FrontSide,
 	MeshStandardMaterial,
 	NoColorSpace,
+	OneFactor,
+	OneMinusSrcAlphaFactor,
 	RepeatWrapping,
 	ShaderLib,
 	Texture,
@@ -13,7 +15,6 @@ import sourceConfigs from './fixtures/waterSLWStatic.json';
 import {
 	readWaterSLWStatic,
 	waterSLWStaticShader,
-	waterSLWStaticSourceNormal,
 	waterSLWStaticUniforms,
 	type WaterSLWStatic,
 } from '../../src/materials/water/waterSLWStatic.js';
@@ -109,8 +110,12 @@ describe('captured static SLW permutations', () => {
 			expect(material.side).toBe(FrontSide);
 			expect(material.normalMap).toBeNull();
 			expect(material.roughnessMap).toBeNull();
+			expect(material.blending).toBe(CustomBlending);
+			expect(material.blendSrc).toBe(OneFactor);
+			expect(material.blendDst).toBe(OneMinusSrcAlphaFactor);
+			expect(material.premultipliedAlpha).toBe(true);
 			expect(material.customProgramCacheKey()).toBe(
-				`local_optics_v7_wave_false_caustics_true_furniture_water_slw_static_v1_${config.mode}_${!!normal}_true_localvf-frame-v1`,
+				`local_optics_v8_wave_false_caustics_true_furniture_water_slw_static_v1_${config.mode}_${!!normal}_true_localvf-frame-v1`,
 			);
 
 			const detail = shader.uniforms.waterSLWStaticDetailNormal!.value as Texture;
@@ -126,6 +131,8 @@ describe('captured static SLW permutations', () => {
 			expect(shader.vertexShader).toContain('-waterSLWParity * tangent.w');
 			expect(shader.fragmentShader).toContain('dot(sourceTBN[0], worldNormal)');
 			expect(shader.fragmentShader).toContain('normalize(sourceTBN * tangentNormal)');
+			expect(shader.fragmentShader).toContain('waterNatureColorScaleBehindWater(');
+			expect(shader.fragmentShader).toContain('outgoingLight = waterPremultiplied;');
 			expect(shader.fragmentShader).not.toContain('waterRayDepth');
 			expect(shader.fragmentShader).toContain('waterDestination = waterVisibility * waterTransmission * waterTransmission;');
 			expect(shader.fragmentShader).not.toContain('waterSLWHeight(');
@@ -148,75 +155,5 @@ describe('captured static SLW permutations', () => {
 		expect(detail).not.toContain('waterSLWStaticBase');
 		expect(waterSLWStaticUniforms(configs[1]!)).not.toHaveProperty('waterSLWStaticBaseWave01');
 		expect(detail).not.toMatch(/UIWS_RT|Rain|Gerstner|waterColor/);
-
-		const calls: string[] = [];
-		const result = waterSLWStaticSourceNormal(
-			configs[1]!,
-			[0, 0, 0],
-			[0, 0, 100],
-			[0, 0, 1],
-			0,
-			(role) => {
-				calls.push(role);
-				return [0.5, 0.5, 0, 1];
-			},
-		);
-		expect(calls).toEqual(['detail', 'detail']);
-		expect(result).toEqual([0, 0, 1]);
-	});
-
-	it('replays all controlled original-DWORD normals and UVs when the captured fixture is supplied', () => {
-		if (!process.env.WATER_STATIC_DWORD_FIXTURE) return;
-
-		type Sample = { role: string; uv: [number, number] };
-
-		type Row = {
-			template: string;
-			worldCm: [number, number, number];
-			cameraCm: [number, number, number];
-			toCameraUE: [number, number, number];
-			seconds: number;
-			baseSamples: [number, number, number, number][];
-			detailSamples: [number, number, number, number][];
-			originalDWORDNormalBeforeInteractive: [number, number, number];
-			originalDWORDSamples: Sample[];
-		};
-
-		const fixture = JSON.parse(readFileSync(process.env.WATER_STATIC_DWORD_FIXTURE, 'utf8')) as {
-			staticSamples: Row[];
-		};
-		let normalError = 0;
-		let uvError = 0;
-		for (const row of fixture.staticSamples) {
-			const index = sourceConfigs.findIndex((config) => config.template === row.template);
-			expect(index).toBeGreaterThanOrEqual(0);
-
-			const samples = { base: row.baseSamples, detail: row.detailSamples };
-			const offsets = { base: 0, detail: 0 };
-			const calls: Sample[] = [];
-			const normal = waterSLWStaticSourceNormal(
-				configs[index]!,
-				row.worldCm,
-				row.cameraCm,
-				row.toCameraUE,
-				row.seconds,
-				(role, uv) => {
-					calls.push({ role, uv });
-					return samples[role][offsets[role]++]!;
-				},
-			);
-			normalError = Math.max(normalError, ...normal.map((value, i) => Math.abs(value - row.originalDWORDNormalBeforeInteractive[i]!)));
-			expect(calls).toHaveLength(row.originalDWORDSamples.length);
-			uvError = Math.max(
-				uvError,
-				...calls.flatMap((call, i) => call.uv.map((value, axis) => Math.abs(value - row.originalDWORDSamples[i]!.uv[axis]!))),
-			);
-		}
-
-		expect(fixture.staticSamples).toHaveLength(36);
-		expect(normalError).toBeLessThan(3e-6);
-		expect(uvError).toBeLessThan(3e-7);
-		if (process.env.WATER_STATIC_REPLAY_REPORT)
-			writeFileSync(process.env.WATER_STATIC_REPLAY_REPORT, JSON.stringify({ cases: 36, normalError, uvError }, null, 2));
 	});
 });

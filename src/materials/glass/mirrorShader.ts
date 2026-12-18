@@ -92,20 +92,21 @@ vec3 baseN = mirrorDecode(texture2D(mirrorN,mirrorUV(vec4(mirrorUniforms[2].w,mi
 vec3 patternN = mirrorDecode(texture2D(mirrorN1,vMirrorUV2*mirrorUniforms[5].yz).rg,vec3(mirrorUniforms[5].w,mirrorUniforms[5].w,1));
 vec3 detailN = mirrorRNM(mirrorRNM(rippleN,baseN),patternN);
 float patternWeight = smoothstep(mirrorUniforms[6].z,mirrorUniforms[6].y,vMirrorUV2.y);
-vec3 tangentN = mix(rippleN,mix(baseN,detailN,patternWeight),clamp(rippleGate*10.0,0.0,1.0));
+vec3 rawTangentN = mix(rippleN,mix(baseN,detailN,patternWeight),clamp(rippleGate*10.0,0.0,1.0));
 mat3 mirrorBasis = mat3(normalize(vMirrorTangent),normalize(vMirrorBitangent),normalize(vMirrorNormal));
+vec3 tangentN = rawTangentN;
 tangentN.xy *= mirrorNormalSigns;
 normal = normalize(mirrorBasis*normalize(tangentN));
 `;
 
 const layerCore = /* glsl */ `
-vec3 mirrorView = normalize(-vMirrorPosition);
+vec3 mirrorView = isOrthographic ? vec3(0.0, 0.0, 1.0) : normalize(-vMirrorPosition);
 vec3 tangentView = vec3(dot(mirrorBasis[0],mirrorView),dot(mirrorBasis[1],mirrorView),dot(mirrorBasis[2],mirrorView));
 tangentView.xy *= mirrorNormalSigns;
 float denom = -tangentView.z;
 denom = abs(denom)<0.000001 ? (denom<0.0 ? -0.000001 : 0.000001) : denom;
 vec2 backgroundUV = vMirrorUV0*mirrorUniforms[20].xy+mirrorUniforms[20].zw + tangentView.xy*(mirrorUniforms[21].x/denom);
-backgroundUV += tangentN.xy*mirrorUniforms[19].z;
+backgroundUV += rawTangentN.xy*mirrorUniforms[19].z;
 vec3 background = texture2D(mirrorD,backgroundUV).rgb;
 vec2 foregroundUV = vMirrorUV0*mirrorUniforms[21].y + tangentView.xy*(mirrorUniforms[21].z/denom) + mirrorUniforms[22].xy;
 vec4 foreground = texture2D(mirrorT,foregroundUV);
@@ -150,7 +151,13 @@ export function createMirrorMaterial(c: FurnitureMirror, textures: Partial<Recor
 	});
 	material.userData = { ...source.userData, mirror: c };
 	material.addEventListener('dispose', () => Object.values(sampling).forEach((t) => t.dispose()));
-	material.onBeforeRender = (_renderer, _scene, _camera, geometry) => validateMirrorGeometry(geometry, c);
+	const validatedGeometries = new WeakSet<BufferGeometry>();
+	material.onBeforeRender = (_renderer, _scene, _camera, geometry) => {
+		if (!validatedGeometries.has(geometry)) {
+			validateMirrorGeometry(geometry, c);
+			validatedGeometries.add(geometry);
+		}
+	};
 	material.onBeforeCompile = (shader) => {
 		shader.uniforms.mirrorUniforms = { value: c.uniforms.map((v) => new Vector4(...v)) };
 		shader.uniforms.mirrorNormalSigns = { value: new Vector2(...signs) };
@@ -168,7 +175,7 @@ export function createMirrorMaterial(c: FurnitureMirror, textures: Partial<Recor
 			)
 			.replace(
 				'#include <project_vertex>',
-				`#include <project_vertex>\nvMirrorPosition=mvPosition.xyz;\nvMirrorNormal=normalize(transformedNormal);\nvec3 mirrorObjectTangent=tangent.xyz;\n#ifdef USE_INSTANCING\nmirrorObjectTangent=mat3(instanceMatrix)*mirrorObjectTangent;\n#endif\nvMirrorTangent=normalize(mat3(modelViewMatrix)*mirrorObjectTangent);\nvMirrorBitangent=normalize(cross(vMirrorNormal,vMirrorTangent))*tangent.w;\nvMirrorUV0=${uv(0)};vMirrorUV1=${uv(1)};vMirrorUV2=${uv(2)};vMirrorUV3=${uv(3)};`,
+				`#include <project_vertex>\nvMirrorPosition=mvPosition.xyz;\nvMirrorNormal=normalize(transformedNormal);\nvec3 mirrorObjectTangent=tangent.xyz;\nfloat mirrorTangentParity=sign(determinant(mat3(modelViewMatrix)));\n#ifdef USE_BATCHING\nmirrorObjectTangent=mat3(batchingMatrix)*mirrorObjectTangent;\nmirrorTangentParity*=sign(determinant(mat3(batchingMatrix)));\n#endif\n#ifdef USE_INSTANCING\nmirrorObjectTangent=mat3(instanceMatrix)*mirrorObjectTangent;\nmirrorTangentParity*=sign(determinant(mat3(instanceMatrix)));\n#endif\nvMirrorTangent=normalize(mat3(modelViewMatrix)*mirrorObjectTangent);\nvMirrorBitangent=normalize(cross(vMirrorNormal,vMirrorTangent))*(tangent.w*mirrorTangentParity);\nvMirrorUV0=${uv(0)};vMirrorUV1=${uv(1)};vMirrorUV2=${uv(2)};vMirrorUV3=${uv(3)};`,
 			);
 		shader.fragmentShader = shader.fragmentShader
 			.replace('#include <common>', `#include <common>\n${declarations}`)

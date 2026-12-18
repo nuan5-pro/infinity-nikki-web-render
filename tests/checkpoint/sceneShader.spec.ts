@@ -51,6 +51,7 @@ describe('Scene native sampling factory', () => {
 
 		material.onBeforeCompile(shader as Parameters<typeof material.onBeforeCompile>[0], undefined as never);
 		expect(shader.vertexShader).toContain('mix(uv, uv1, sceneDetailNormalAdjust.r)');
+		expect(shader.fragmentShader).toContain('detailXY.y = -detailXY.y;');
 		expect(shader.fragmentShader).toContain('mapN.xy *= sceneNormalSigns;');
 		expect(shader.fragmentShader).not.toContain('mapN.xy *= normalScale;');
 		expect(shader.fragmentShader).toContain('clamp(sceneRawBase + sceneEdgeRGB, 0.0, 1.0)');

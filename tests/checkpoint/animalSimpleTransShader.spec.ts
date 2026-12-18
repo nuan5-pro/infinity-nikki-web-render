@@ -134,6 +134,8 @@ describe('AnimalSimpleTrans source colour core', () => {
 		expect(shader.fragmentShader).not.toContain('aMain_EmissiveColorTint.a');
 		expect(shader.fragmentShader).toContain('texture2D(animalO1,vAnimalUV0).r*glowStrength');
 		expect(shader.fragmentShader).toContain('vec2 zRG=rg*clamp(aMain_NormalIntensity,0.0,1.0)');
+		expect(shader.fragmentShader).not.toContain('rg.y=-rg.y');
+		expect(shader.fragmentShader).not.toContain('patternRG.y=-patternRG.y');
 		expect(shader.fragmentShader).toContain('diffuseColor.rgb*=max(emission,vec3(0))');
 		expect(shader.fragmentShader).not.toContain('clamp(base,0.0,1.0)+max(emission,vec3(0))');
 		expect(shader.fragmentShader).toContain('mix(aOpacity_Min,aOpacity_Max,body.a)');

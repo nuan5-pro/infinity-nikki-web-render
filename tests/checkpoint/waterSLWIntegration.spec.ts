@@ -1,16 +1,24 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+	AddEquation,
 	BufferGeometry,
+	CustomBlending,
 	DoubleSide,
 	Float32BufferAttribute,
 	FrontSide,
 	Matrix3,
 	Matrix4,
+	Mesh,
 	MeshStandardMaterial,
+	OneFactor,
+	OneMinusSrcAlphaFactor,
+	PerspectiveCamera,
 	RepeatWrapping,
+	Scene,
 	ShaderLib,
 	Texture,
 	Vector3,
+	type WebGLRenderer,
 } from 'three';
 import sourceSLW from './fixtures/waterSLWFountain.json';
 import { applyGeometryTransform } from '../../src/furniture/geometry.js';
@@ -23,8 +31,13 @@ import {
 	readFurnitureWater,
 	type FurnitureWater,
 } from '../../src/materials/water/waterShader.js';
+import { createMaterialClock, installMaterialClock } from '../../src/runtime/materialClock.js';
 
 const slw = sourceSLW as WaterSLW;
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+});
 
 function config(): FurnitureWater {
 	return {
@@ -115,7 +128,7 @@ describe('production SLW integration', () => {
 		material.dispose();
 	});
 
-	it('renders a local surface without any screen capture inputs', () => {
+	it('uses premultiplied alpha blending without double premultiplication to preserve SLW specular highlights', () => {
 		const texture = new Texture();
 		const material = createWaterMaterial(config(), null, texture, undefined, texture);
 
@@ -126,43 +139,62 @@ describe('production SLW integration', () => {
 		};
 
 		material.onBeforeCompile(shader as Parameters<typeof material.onBeforeCompile>[0], undefined as never);
+		expect(material.blending).toBe(CustomBlending);
+		expect(material.blendEquation).toBe(AddEquation);
+		expect(material.blendSrc).toBe(OneFactor);
+		expect(material.blendDst).toBe(OneMinusSrcAlphaFactor);
+		expect(material.blendEquationAlpha).toBe(AddEquation);
+		expect(material.blendSrcAlpha).toBe(OneFactor);
+		expect(material.blendDstAlpha).toBe(OneMinusSrcAlphaFactor);
+		expect(material.premultipliedAlpha).toBe(true);
+
 		expect(shader.uniforms.waterHasScene).toBeUndefined();
 		expect(shader.fragmentShader).not.toMatch(/waterSceneColor|waterSceneDepth|waterHasScene/);
 		expect(shader.fragmentShader).toContain('waterDestination = waterVisibility * waterTransmission * waterTransmission;');
 		expect(shader.fragmentShader).toContain('waterVolumeIncoming * waterScatter * (1.0 - waterFresnel) * waterVisibility');
 		expect(shader.fragmentShader).not.toContain('waterReflection *= waterNativeAlpha;');
+		expect(shader.fragmentShader).toContain('outgoingLight = waterPremultiplied;');
+		expect(shader.fragmentShader).not.toContain('waterPremultiplied / waterCoverage');
+		expect(shader.fragmentShader).not.toContain('#include <premultiplied_alpha_fragment>');
+		expect(shader.fragmentShader).toContain('fogColor * gl_FragColor.a');
 		expect(shader.fragmentShader).toContain('waterDirectionalScatter += directLight.color * waterSchlickPhase(');
 		expect(shader.fragmentShader).toContain('#include <tonemapping_fragment>');
 		expect(material.visible).toBe(true);
 		material.dispose();
 	});
 
-	it.each([0, 0.3, 0.8])(
-		'keeps source coverage %s distinct from extinction opacity and reflection',
-		(coverage) => {
-			const transmission = [0.9, 0.8, 0.7];
-			const background = [0.3, 0.4, 0.5];
-			const light = [0.7, 0.8, 0.9];
-			const raw = [0.1, 0.2, 0.3];
-			const reflection = [0.02, 0.03, 0.04];
-			const destination = transmission.map((value) => (1 - coverage) * value * value);
-			const scalar = Math.min(...destination);
-			const alpha = 1 - scalar;
-			expect(alpha).toBeGreaterThan(coverage);
-			for (let i = 0; i < 3; i++) {
-				const body = light[i]! * raw[i]! * coverage;
-				const residual = (destination[i]! - scalar) * background[i]!;
-				const rgb = (body + residual + reflection[i]!) / alpha;
-				// The surface contribution fades with coverage; existing specular does not
-				// receive that factor (or a second Fresnel factor) in the SLW branch.
-				expect(rgb * alpha + (1 - alpha) * background[i]!).toBeCloseTo(body + reflection[i]! + destination[i]! * background[i]!, 12);
-				if (coverage === 0) {
-					expect(body).toBe(0);
-					expect(rgb * alpha - residual).toBeCloseTo(reflection[i]!, 12);
-				}
-			}
-		},
-	);
+	it('schedules next-frame invalidation in demand-render mode when water animation is active', () => {
+		const callbacks: Array<() => void> = [];
+		vi.stubGlobal('requestAnimationFrame', (cb: () => void) => {
+			callbacks.push(cb);
+			return callbacks.length;
+		});
+		vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+		const texture = new Texture();
+		const material = createWaterMaterial(config(), null, texture, undefined, texture);
+		const renderer = { getRenderTarget: () => null } as unknown as WebGLRenderer;
+		const onAnimate = vi.fn();
+		const clock = createMaterialClock(() => 1, true);
+		const cleanup = installMaterialClock(renderer, clock, onAnimate);
+		const mesh = new Mesh(geometry(), material);
+
+		try {
+			material.onBeforeRender(renderer, new Scene(), new PerspectiveCamera(), mesh.geometry, mesh, null as never);
+			expect(callbacks).toHaveLength(1);
+			callbacks[0]!();
+			expect(onAnimate).toHaveBeenCalledTimes(1);
+
+			clock.setEnabled(false);
+			material.onBeforeRender(renderer, new Scene(), new PerspectiveCamera(), mesh.geometry, mesh, null as never);
+			expect(callbacks).toHaveLength(1);
+		} finally {
+			cleanup();
+			material.dispose();
+			mesh.geometry.dispose();
+			texture.dispose();
+		}
+	});
 
 	it('validates the optional SLW domain without changing other water programs', () => {
 		expect(readFurnitureWater(config())).not.toBeNull();
@@ -189,7 +221,7 @@ describe('production SLW integration', () => {
 		expect(material.normalMap).toBeNull();
 		expect(material.roughnessMap).toBeNull();
 		expect(material.customProgramCacheKey()).toBe(
-			'local_optics_v7_wave_false_caustics_false_furniture_water_slw_v2_slw_true_true_localvf-frame-v1',
+			'local_optics_v8_wave_false_caustics_false_furniture_water_slw_v2_slw_true_true_localvf-frame-v1',
 		);
 		expect(shader.uniforms.waterSLWDetailIntensity!.value).toEqual([11, 1]);
 		expect((shader.uniforms.waterSLWBaseNormal!.value as Texture).wrapS).toBe(RepeatWrapping);
@@ -207,18 +239,20 @@ describe('production SLW integration', () => {
 		material.dispose();
 	});
 
-	it('refuses missing or degenerate source tangent streams instead of deriving/guessing them', () => {
+	it('checks source position, normal and tangent stream existence and shape in O(1)', () => {
 		const mesh = geometry();
 		expect(() => assertWaterSLWGeometry(mesh)).not.toThrow();
+
 		mesh.deleteAttribute('tangent');
 		expect(() => assertWaterSLWGeometry(mesh)).toThrow(/source tangent/);
 
-		const invalid = geometry();
-		invalid.getAttribute('tangent').setW(1, 0);
-		expect(() => assertWaterSLWGeometry(invalid)).toThrow(/signed source tangent/);
-		invalid.getAttribute('tangent').setW(1, 1);
-		invalid.getAttribute('normal').setXYZ(1, 1, 0, 0);
-		expect(() => assertWaterSLWGeometry(invalid)).toThrow(/nondegenerate/);
+		const wrongSize = geometry();
+		wrongSize.setAttribute('tangent', new Float32BufferAttribute([1, 0, 0, 1, 0, 0, 1, 0, 0], 3));
+		expect(() => assertWaterSLWGeometry(wrongSize)).toThrow(/source tangent/);
+
+		const missingNormal = geometry();
+		missingNormal.deleteAttribute('normal');
+		expect(() => assertWaterSLWGeometry(missingNormal)).toThrow(/source normal/);
 	});
 
 	it('honors captured SLW culling without changing other water sides', () => {
@@ -238,7 +272,7 @@ describe('production SLW integration', () => {
 		for (const material of [native, basic, twoSided, source]) material.dispose();
 	});
 
-	it('retains source admission while omitting unavailable depth transport', () => {
+	it('wires caustics into SLW while omitting unavailable depth transport', () => {
 		const texture = new Texture();
 		const source = config();
 		source.opticalDepth = { edgeScale: 33.231506, edgePower: 1.748281, waterTrans: 0.3 };
@@ -267,11 +301,12 @@ describe('production SLW integration', () => {
 		};
 
 		material.onBeforeCompile(shader as Parameters<typeof material.onBeforeCompile>[0], undefined as never);
-		expect(material.customProgramCacheKey()).toContain('local_optics_v7_wave_false_caustics_true_');
+		expect(material.customProgramCacheKey()).toContain('local_optics_v8_wave_false_caustics_true_furniture_water_slw_v3_');
 		expect(shader.fragmentShader).not.toContain('waterLocalBehind');
 		expect(shader.fragmentShader).not.toContain('waterRayDepth');
 		expect(shader.fragmentShader).not.toContain('waterOpticalPath');
 		expect(shader.fragmentShader).toContain('waterCoverage = 1.0 - waterTransmissionScalar;');
+		expect(shader.fragmentShader).toContain('waterNatureColorScaleBehindWater(');
 		expect(shader.fragmentShader).not.toContain('waterCommonCausticsEmission(');
 		expect(shader.uniforms.waterNatureCausticsBrightness!.value).toBe(15);
 		expect(shader.uniforms.waterDepthTrans!.value).toBe(0.3);

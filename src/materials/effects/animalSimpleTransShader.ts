@@ -15,6 +15,7 @@ import {
 	SRGBColorSpace,
 	Vector3,
 	Vector4,
+	type BufferGeometry,
 	type Camera,
 	type Scene,
 	type Texture,
@@ -111,6 +112,32 @@ const sceneIrradiance = new WeakMap<WebGLRenderer, {
 	coefficients: Vector3[];
 }>();
 
+const frameLightingCache = new WeakMap<WebGLRenderer, {
+	frame: number;
+	scene: Scene;
+	primaryDirection: [number, number, number];
+	primaryColor: [number, number, number];
+}>();
+
+const scratchDirection = new Vector3();
+const scratchColor = new Vector3();
+
+function getFrameLighting(renderer: WebGLRenderer, scene: Scene) {
+	const frame = renderer.info?.render?.frame ?? -1;
+	const cached = frameLightingCache.get(renderer);
+	if (cached && cached.frame === frame && cached.scene === scene) return cached;
+
+	const lighting = getEditorMaterialPreviewContext(renderer, scene).lighting();
+	const entry = {
+		frame,
+		scene,
+		primaryDirection: lighting.primaryDirection,
+		primaryColor: lighting.primaryColor,
+	};
+	frameLightingCache.set(renderer, entry);
+	return entry;
+}
+
 function getSceneIrradiance(renderer: WebGLRenderer, scene: Scene, camera: Camera): Vector3[] {
 	const frame = renderer.info.render.frame;
 	const layers = camera.layers.mask;
@@ -120,29 +147,27 @@ function getSceneIrradiance(renderer: WebGLRenderer, scene: Scene, camera: Camer
 	const coefficients = cached?.coefficients ?? Array.from({ length: 9 }, () => new Vector3());
 	for (const coefficient of coefficients) coefficient.set(0, 0, 0);
 
-	const direction = new Vector3();
-	const color = new Vector3();
 	scene.traverseVisible((object) => {
 		if (!object.layers.test(camera.layers)) return;
 
 		if (object instanceof LightProbe) {
 			coefficients.forEach((coefficient, i) => coefficient.addScaledVector(object.sh.coefficients[i]!, object.intensity));
 		} else if (object instanceof AmbientLight) {
-			color.set(object.color.r, object.color.g, object.color.b);
-			coefficients[0]!.addScaledVector(color, object.intensity / 0.886227);
+			scratchColor.set(object.color.r, object.color.g, object.color.b);
+			coefficients[0]!.addScaledVector(scratchColor, object.intensity / 0.886227);
 		} else if (object instanceof HemisphereLight) {
 			// Write Three's hemisphere irradiance into the constant and linear SH bands.
 			const sky = object.color;
 			const ground = object.groundColor;
-			color.set(sky.r + ground.r, sky.g + ground.g, sky.b + ground.b);
-			coefficients[0]!.addScaledVector(color, object.intensity / (2 * 0.886227));
+			scratchColor.set(sky.r + ground.r, sky.g + ground.g, sky.b + ground.b);
+			coefficients[0]!.addScaledVector(scratchColor, object.intensity / (2 * 0.886227));
 
-			direction.setFromMatrixPosition(object.matrixWorld).normalize();
-			color.set(sky.r - ground.r, sky.g - ground.g, sky.b - ground.b)
+			scratchDirection.setFromMatrixPosition(object.matrixWorld).normalize();
+			scratchColor.set(sky.r - ground.r, sky.g - ground.g, sky.b - ground.b)
 				.multiplyScalar(object.intensity / (2 * 1.023328));
-			coefficients[1]!.addScaledVector(color, direction.y);
-			coefficients[2]!.addScaledVector(color, direction.z);
-			coefficients[3]!.addScaledVector(color, direction.x);
+			coefficients[1]!.addScaledVector(scratchColor, scratchDirection.y);
+			coefficients[2]!.addScaledVector(scratchColor, scratchDirection.z);
+			coefficients[3]!.addScaledVector(scratchColor, scratchDirection.x);
 		}
 	});
 
@@ -305,7 +330,6 @@ vec4 extra=texture2D(animalO,animalUV(aExtra_UVSelect));
 float fresnelMask=1.0-animalPow(abs(dot(geometric,view))+aEmissive_FresnelMask_Range-1.0,aEmissive_FresnelMask_Power);
 fresnelMask=clamp(fresnelMask+extra.g*aFresnelMask_Add_ExtraMask,0.0,1.0);
 vec2 rg=texture2D(animalN,mainUV*aMain_NTiling).rg*2.0-1.0;
-rg.y=-rg.y;
 vec2 zRG=rg*clamp(aMain_NormalIntensity,0.0,1.0);
 vec3 tangentNormal=vec3(rg*aMain_NormalIntensity,sqrt(1.0-min(dot(zRG,zRG),1.0)));
 tangentNormal=normalize(mix(vec3(0,0,1),tangentNormal,fresnelMask));
@@ -318,7 +342,6 @@ tangentNormal=normalize(mix(vec3(0,0,1),tangentNormal,fresnelMask));
 vec4 patternBody=texture2D(animalD1,patternUV);
 vec4 patternWeights=clamp(patternBody.a*aAni_2U_BlendAttr,0.0,1.0);
 vec2 patternRG=texture2D(animalN1,patternUV).rg*2.0-1.0;
-patternRG.y=-patternRG.y;
 vec3 patternNormal=vec3(patternRG,sqrt(max(1.0-dot(patternRG,patternRG),0.0)));
 tangentNormal=normalize(mix(tangentNormal,patternNormal,patternWeights.z));
 #endif
@@ -482,16 +505,20 @@ export function createAnimalSimpleTransMaterial(profile: FurnitureAnimalSimpleTr
 	const glintDirection = { value: new Vector3() };
 	const primaryColor = { value: new Vector3() };
 	const irradiance = { value: [] as Vector3[] };
+	const validatedGeometries = new WeakSet<BufferGeometry>();
 	material.onBeforeRender = (renderer, scene, camera, geometry) => {
-		if (
-			!profile.requiredUv.every((channel) => !!geometry.getAttribute(channel === 0 ? 'uv' : `uv${channel}`))
-		) throw new Error('[AnimalSimpleTrans] missing active source UV channel');
-		if (coverageGlints && geometry.getAttribute('animalNativeLocal')?.itemSize !== 3) {
-			throw new Error('[AnimalSimpleTrans] missing native local CM for coverage glints');
+		if (!validatedGeometries.has(geometry)) {
+			if (
+				!profile.requiredUv.every((channel) => !!geometry.getAttribute(channel === 0 ? 'uv' : `uv${channel}`))
+			) throw new Error('[AnimalSimpleTrans] missing active source UV channel');
+			if (coverageGlints && geometry.getAttribute('animalNativeLocal')?.itemSize !== 3) {
+				throw new Error('[AnimalSimpleTrans] missing native local CM for coverage glints');
+			}
+			validatedGeometries.add(geometry);
 		}
 
 		if (glints) {
-			const lighting = getEditorMaterialPreviewContext(renderer, scene).lighting();
+			const lighting = getFrameLighting(renderer, scene);
 			glintDirection.value
 				.fromArray(lighting.primaryDirection)
 				.transformDirection(camera.matrixWorldInverse);
@@ -499,7 +526,8 @@ export function createAnimalSimpleTransMaterial(profile: FurnitureAnimalSimpleTr
 		}
 		if (patternGlints) irradiance.value = getSceneIrradiance(renderer, scene, camera);
 	};
-	material.customProgramCacheKey = () => `animal-simple-trans-${profile.variant}-color-core-6`;
+	const uvKey = [...profile.requiredUv].sort().join(',');
+	material.customProgramCacheKey = () => `animal-simple-trans-${profile.variant}-color-core-7:${uvKey}`;
 	material.onBeforeCompile = (shader) => {
 		if (glints) shader.uniforms.animalGlintLightDirection = glintDirection;
 		if (patternGlints || coverageGlints) shader.uniforms.animalPrimaryColor = primaryColor;
@@ -524,18 +552,14 @@ export function createAnimalSimpleTransMaterial(profile: FurnitureAnimalSimpleTr
 		}
 
 		const varyings = 'varying vec3 vAnimalPosition,vAnimalNormal,vAnimalLocalPosition; varying vec2 vAnimalUV0,vAnimalUV1,vAnimalUV2,vAnimalUV3;';
+		const uvAttrs = [1, 2, 3]
+			.filter((ch) => profile.requiredUv.includes(ch))
+			.map((ch) => `#ifndef USE_UV${ch}\nattribute vec2 uv${ch};\n#endif`)
+			.join('\n');
 		shader.vertexShader =
 			`${varyings}
 ${coverageGlints ? 'attribute vec3 animalNativeLocal;' : ''}
-#ifndef USE_UV1
-attribute vec2 uv1;
-#endif
-#ifndef USE_UV2
-attribute vec2 uv2;
-#endif
-#ifndef USE_UV3
-attribute vec2 uv3;
-#endif
+${uvAttrs}
 ` +
 			shader.vertexShader
 				.replace('#if defined ( USE_ENVMAP ) || defined ( USE_SKINNING )', '#if 1')
@@ -544,7 +568,10 @@ attribute vec2 uv3;
 					`#include <project_vertex>
 vAnimalPosition=mvPosition.xyz; vAnimalNormal=transformedNormal;
 vAnimalLocalPosition=${coverageGlints ? 'animalNativeLocal' : patternGlints ? 'vec3(-position.y,position.x,position.z)' : 'position.xzy*100.0'};
-vAnimalUV0=uv; vAnimalUV1=uv1; vAnimalUV2=uv2; vAnimalUV3=uv3;`,
+vAnimalUV0=uv;
+vAnimalUV1=${profile.requiredUv.includes(1) ? 'uv1' : 'vec2(0.0)'};
+vAnimalUV2=${profile.requiredUv.includes(2) ? 'uv2' : 'vec2(0.0)'};
+vAnimalUV3=${profile.requiredUv.includes(3) ? 'uv3' : 'vec2(0.0)'};`,
 				);
 		shader.fragmentShader = uniforms + declarations + shader.fragmentShader.replace('#include <map_fragment>', colorCore);
 	};

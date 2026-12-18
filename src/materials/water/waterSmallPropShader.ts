@@ -12,7 +12,7 @@ import {
 	type Texture,
 } from 'three';
 import { nativeWorldFrameGLSL } from '../nativeWorldFrame.js';
-import { materialTime } from '../../runtime/materialClock.js';
+import { materialTime, notifyMaterialAnimated } from '../../runtime/materialClock.js';
 
 interface WaterTexture {
 	parameter: string;
@@ -114,7 +114,6 @@ uniform float wspTime, wspCubeScale, wspProxyDepth;
 float wspPow(float value, float exponent) { return value > 0.0 ? pow(value, exponent) : 0.0; }
 vec3 wspDecode(vec2 uv) {
   vec2 rg=texture2D(wspNormal,uv).rg*2.0-1.0;
-  rg.y=-rg.y;
   return vec3(rg,sqrt(max(1.0-dot(rg,rg),0.0)));
 }
 mat3 wspFrame(vec3 n) {
@@ -147,7 +146,7 @@ vec3 reflection=normalize(furnitureNativeWorld(transpose(mat3(viewMatrix))*refle
 vec2 cubeUV=vec2(fract(atan(-reflection.x,-reflection.z)/6.28318530718),1.0-acos(clamp(reflection.y,-1.0,1.0))/3.14159265359);
 float cube=texture2D(wspCube,cubeUV).r*wspCubeScale;
 float fresnel=wspPow(max(abs(1.0-max(dot(geometric,view),0.0)),.0001),wspCubeMap_Fresnel);
-// The source contrast is a linear remap, not a power on HDR colour.
+// Apply linear contrast remap around 0.5 before depth tinting.
 cube=clamp(cube*fresnel*(1.0+2.0*wspCubeMap_Contrast)-wspCubeMap_Contrast,0.0,1.0);
 float deep=clamp(wspPow(wspProxyDepth/wspDeepDepthScale,wspDepthDeepHardness),0.0,1.0);
 vec3 body=mix(wspColor_Shallow.rgb,wspColor_Deep.rgb,deep);
@@ -202,11 +201,14 @@ export function createWaterSmallPropMaterial(config: FurnitureWaterSmallProp, te
 		bound[role] = texture;
 	}
 
-	material.addEventListener('dispose', () => Object.values(bound).forEach((texture) => texture.dispose()));
-	material.onBeforeRender = (renderer, _scene, _camera, geometry) => {
-		if (!geometry.getAttribute('uv')) throw new Error('WaterSmallProp missing source UV0');
+	const animated =
+		config.scalars.NormalIntensity !== 0 &&
+		config.colors.NormalFlowDirection!.some((value) => value !== 0);
 
+	material.addEventListener('dispose', () => Object.values(bound).forEach((texture) => texture.dispose()));
+	material.onBeforeRender = (renderer, _scene, _camera, _geometry, object) => {
 		time.value = materialTime(renderer);
+		if (animated && object.visible && !renderer.getRenderTarget()) notifyMaterialAnimated(renderer);
 	};
 	material.onBeforeCompile = (shader) => {
 		shader.uniforms.wspNormal = { value: bound.N };

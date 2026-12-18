@@ -1,9 +1,10 @@
 import {
 	ClampToEdgeWrapping, DoubleSide, FrontSide, LinearFilter, LinearMipmapLinearFilter, MeshBasicMaterial,
-	MeshPhysicalMaterial, NearestFilter, RepeatWrapping, ShaderChunk, Vector3, Vector4,
+	MeshStandardMaterial, NearestFilter, RepeatWrapping, Vector3, Vector4,
 	type BufferGeometry, type Texture,
 } from 'three';
 import { getEditorMaterialPreviewContext } from '../jewel/characterJewelPreview.js';
+import { nativeSpecular } from '../nativeSpecular.js';
 import { nativeWorldFrameGLSL } from '../nativeWorldFrame.js';
 import { CLOTH_CRYSTAL_LOCAL } from './clothCrystalGeometry.js';
 import { cloneTextureInput, type TextureInput } from '../textureInputs.js';
@@ -50,10 +51,10 @@ export function readFurnitureGameplayGlass(value: unknown): FurnitureGameplayGla
 		!p.scalars || !Object.values(p.scalars).every(Number.isFinite) ||
 		!p.colors || !Object.values(p.colors).every((v) => Array.isArray(v) && v.length === 4 && v.every(Number.isFinite)) ||
 		!p.textures || !roles[p.family].every((r) => {
-			const t = p.textures[r];
-			return t && typeof t.sRGB === 'boolean' && Number.isFinite(t.rgbScale) && t.rgbScale >= 1 &&
-				(r === 'S' ? t.cube === true : !t.cube);
-		})) return null;
+		const t = p.textures[r];
+		return t && typeof t.sRGB === 'boolean' && Number.isFinite(t.rgbScale) && t.rgbScale >= 1 &&
+			(r === 'S' ? t.cube === true : !t.cube);
+	})) return null;
 	if (p.textures.S && (p.textures.S.cube !== true || p.textures.S.sRGB || p.textures.S.rgbScale < 1)) return null;
 	const expectedBlend = p.family === 'crystal-coating' ? 'masked' :
 		p.family === 'fresnel' || p.family === 'glint-water' ? 'translucent' : 'opaque';
@@ -109,7 +110,7 @@ mat3 ggFrame(vec3 n) {
 		t=normalize(cross(abs(n.z)<.9?vec3(0,0,1):vec3(0,1,0),n));
 		return mat3(t,cross(n,t),n);
 	}
-	return mat3(t*inversesqrt(scale),b*inversesqrt(scale),n);
+	return mat3(-t*inversesqrt(scale),-b*inversesqrt(scale),n);
 }
 vec3 ggHue(vec3 color,float radians) {
 	vec3 axis=vec3(.57735026919);
@@ -173,7 +174,9 @@ void ggEvaluate() {
 	float edge=1.0-max(nv,0.0);
 	float rim=mix(ggPow(edge,sCrystal_EdgeLightRange),ggPow(abs(dot(view,t)),2.5*sCrystal_EdgeLightRange),sCrystal_EdgeLightUseTangent);
 	vec3 reflected=reflect(-view,ggNormal);
-	float strip=ggPow(1.0-abs(dot(max(ggLight,vec3(.001)),reflected)),sCrystal_StripSpecWidth);
+	float ggLightLen=length(ggLight);
+	vec3 ggLightDir=ggLightLen>1e-5?ggLight/ggLightLen:vec3(0.0,0.0,1.0);
+	float strip=ggPow(1.0-abs(dot(ggLightDir,reflected)),sCrystal_StripSpecWidth);
 	vec2 reflectUV=mix(uv*sCrystal_ReflectNormalTiling-.175*tview.xy,
 		parallaxUV*sCrystal_ReflectNormalTiling,sCrystal_ReflectNUseDetailPOMUV);
 	vec3 reflectN=basis*ggRNM(localN,ggDecode(texture2D(ggN1,reflectUV).rg));
@@ -199,7 +202,7 @@ void ggEvaluate() {
 	float lightLuma=ggLuma(lightColor);
 	lightColor=clamp(mix(lightColor,vec3(lightLuma),.7)+ggClothLighting.y,0.0,1.0);
 	if(ggClothLighting.z>=.5) lightColor=vec3(mix(lightColor.r,1.0,ggSat(4.0*(lightLuma-.25))));
-	float atten=ggSat(max(dot(localN,ggLight),0.0)+ggClothLighting.w);
+	float atten=ggSat(max(dot(ggNormal,ggLight),0.0)+ggClothLighting.w);
 	ggEmission=crystal*sCrystal_TotalEmissive*surface.a*lightColor*mix(1.0,ggClothLighting.x,ggClothNight)*atten;
 	ggEmission+=texture2D(ggM,uv).r*ggPow(edge,sEdgeGlowRange)*cCrystal_EdgeLightColor.rgb*sEdgeGlowAmount*sEnableEdgeGlow;
 	ggAO=ao;
@@ -282,7 +285,7 @@ void ggEvaluate() {
 	ggNormal=normalize(basis*ggRNM(localN,detail));
 	vec3 cap=normalize(mix(ggNormal,n,sMatCapNormalFlatness));
 	vec3 capView=mat3(viewMatrix)*vec3(cap.x,-cap.y,cap.z);
-	vec3 matcap=texture2D(ggC,capView.xy*.5+.5).rgb*cMatCapTint.rgb;
+	vec3 matcap=texture2D(ggC,capView.xy*vec2(.5,-.5)+.5).rgb*cMatCapTint.rgb;
 	vec2 glintUV=ggUV(cGlint_TextureUVSelect)*sGlint_TextureTiling+tv.xy*sGlint_TextureDepth;
 	vec2 g=texture2D(ggT1,glintUV+cGlint_PannerSpeed.xy*ggTime).rg*
 		texture2D(ggT1,glintUV+cGlint_PannerSpeed.zw*ggTime+view.xy*.1*sGlint_ShiningSpeed).gr;
@@ -343,7 +346,7 @@ void ggEvaluate() {
 	vec3 reflection=ggCube(reflect(-view,ggNormal))*coat*attrs.a*cCoatingColorTint_A_EmissiveIntensity_.rgb;
 	vec3 reflected=reflect(-view,ggNormal);
 	vec3 capRay=mat3(viewMatrix)*vec3(reflected.x,-reflected.y,reflected.z);
-	vec3 matcap=texture2D(ggC,capRay.xy*.5+.5).rgb*mix(cReflectColor_Darkness.rgb,
+	vec3 matcap=texture2D(ggC,capRay.xy*vec2(.5,-.5)+.5).rgb*mix(cReflectColor_Darkness.rgb,
 		cReflectColor_Brightness.rgb,ggSat(dot(ggNormal,ggLight)));
 	vec3 albedo=mix(base.rgb,pattern.rgb,pattern.a*c2Layer_Blend_Attr.x);
 	vec3 direct=texture2D(ggT1,uv).rgb*cEmissiveColor_Tint.rgb*base.a+
@@ -456,14 +459,6 @@ const cores = { 'cloth-crystal': clothCrystal, 'blue-crystal': blueCrystal, 'scr
 
 export function createGameplayGlassMaterial(p: FurnitureGameplayGlass, sources: Partial<Record<string, Texture | null>>) {
 	if (!readFurnitureGameplayGlass(p)) throw new Error('[GameplayGlass] invalid source contract');
-	const side = p.twoSided ? DoubleSide : FrontSide;
-	const transparent = p.blend === 'translucent';
-	const material = p.family === 'fresnel'
-		? new MeshBasicMaterial({ side, transparent, depthWrite: false })
-		: new MeshPhysicalMaterial({ side, transparent, depthWrite: !transparent, roughness: 1, metalness: 1,
-			alphaTest: p.blend === 'masked' ? p.alphaCutoff : 0 });
-	material.forceSinglePass = true;
-	material.userData.gameplayGlass = p;
 
 	let declarations = '';
 	const uniforms: Record<string, { value: unknown }> = {
@@ -487,10 +482,38 @@ export function createGameplayGlassMaterial(p: FurnitureGameplayGlass, sources: 
 	}
 	const activeRoles: string[] = [...roles[p.family]];
 	if (p.family === 'blue-crystal' && p.textures.S) activeRoles.push('S');
-	const maps = activeRoles.map((role) => {
+	const maps: Texture[] = [];
+	const samplerMap = new Map<string, { role: string; texture: Texture }>();
+	const samplerRoles: string[] = [];
+	const samplerAliases: string[] = [];
+	const samplerAliasPairs: string[] = [];
+	for (const role of activeRoles) {
 		const t = p.textures[role]!;
 		const source = sources[role];
 		if (!source?.isTexture) throw new Error(`[GameplayGlass] missing ${role}: ${t.parameter}`);
+		const key = JSON.stringify([
+			source.source.uuid,
+			source.type,
+			source.format,
+			source.internalFormat,
+			source.premultiplyAlpha,
+			source.unpackAlignment,
+			source.anisotropy,
+			t.sRGB,
+			t.cube ? 'TA_Wrap' : t.addressX,
+			t.cube ? 'TA_Clamp' : t.addressY,
+			t.mipmaps,
+			t.nearest,
+			t.filter ?? '',
+			t.cube,
+		]);
+		const shared = samplerMap.get(key);
+		if (shared) {
+			uniforms[`gg${role}`] = { value: shared.texture };
+			samplerAliases.push(`#define gg${role} gg${shared.role}`);
+			samplerAliasPairs.push(`${role}=${shared.role}`);
+			continue;
+		}
 		const texture = cloneTextureInput(source, { ...t, images: [], srgb: t.sRGB, usage: 'data' });
 		if (t.cube) {
 			texture.wrapS = RepeatWrapping;
@@ -501,9 +524,23 @@ export function createGameplayGlassMaterial(p: FurnitureGameplayGlass, sources: 
 		texture.flipY = false;
 		texture.needsUpdate = true;
 		uniforms[`gg${role}`] = { value: texture };
-		declarations += `uniform sampler2D gg${role};\n`;
-		return texture;
-	});
+		maps.push(texture);
+		samplerMap.set(key, { role, texture });
+		samplerRoles.push(`gg${role}`);
+	}
+	declarations += `uniform sampler2D ${samplerRoles.join(',')};\n${samplerAliases.join('\n')}\n`;
+	const samplerLayoutKey = samplerAliasPairs.join(',');
+
+	const side = p.twoSided ? DoubleSide : FrontSide;
+	const transparent = p.blend === 'translucent';
+	const cutoutMap = p.blend === 'masked' ? (uniforms.ggD?.value as Texture | undefined) ?? null : null;
+	const material = p.family === 'fresnel'
+		? new MeshBasicMaterial({ side, transparent, depthWrite: false })
+		: new MeshStandardMaterial({ side, transparent, depthWrite: !transparent, roughness: 1, metalness: 1,
+			map: cutoutMap,
+			alphaTest: p.blend === 'masked' ? p.alphaCutoff : 0 });
+	material.forceSinglePass = true;
+	material.userData.gameplayGlass = p;
 	for (const [name, value] of Object.entries(p.scalars)) {
 		const key = `s${name.replace(/[^a-zA-Z0-9_]+/g, '_')}`;
 		uniforms[key] = { value };
@@ -520,8 +557,12 @@ export function createGameplayGlassMaterial(p: FurnitureGameplayGlass, sources: 
 	const uv = (index: number) => p.requiredUV.includes(index) ? `uv${index || ''}` : 'vec2(0)';
 	const animated = p.family === 'cloth-crystal' ? p.colors.Crystal_GlintAttributes![2] !== 0 :
 		p.family === 'blue-crystal' || p.family === 'fresnel' || p.family === 'glint-water';
+	const validatedGeometries = new WeakSet<BufferGeometry>();
 	material.onBeforeRender = (renderer, scene, _camera, geometry, object) => {
-		requireGeometry(geometry, p);
+		if (!validatedGeometries.has(geometry)) {
+			requireGeometry(geometry, p);
+			validatedGeometries.add(geometry);
+		}
 		const context = getEditorMaterialPreviewContext(renderer, scene);
 		const lighting = context.lighting();
 		const direction = lighting.primaryDirection;
@@ -553,9 +594,8 @@ ggWorld=ggWorld*instanceMatrix;
 ggWorld=ggWorld*batchingMatrix;
 #endif
 vGGWorld=furnitureNativeWorld((ggWorld*vec4(transformed,1.0)).xyz);
-vGGNormal=furnitureNativeWorld(normalize(mat3(ggWorld)*normal));
-${p.family === 'cloth-crystal' ? `vGGNormal=furnitureNativeWorld(normalize(transpose(inverse(mat3(ggWorld)))*normal));
-ggClothTangent=vec4(furnitureNativeWorld(normalize(mat3(ggWorld)*tangent.xyz)),tangent.w*sign(determinant(mat3(ggWorld))));
+vGGNormal=furnitureNativeWorld(normalize(transpose(inverse(mat3(ggWorld)))*normal));
+${p.family === 'cloth-crystal' ? `ggClothTangent=vec4(furnitureNativeWorld(normalize(mat3(ggWorld)*tangent.xyz)),tangent.w*sign(determinant(mat3(ggWorld))));
 ggClothLocal=${CLOTH_CRYSTAL_LOCAL};` : ''}
 vGGView=-mvPosition.xyz;
 vGGUV01=vec4(uv,${uv(1)});vGGUV23=vec4(${uv(2)},${uv(3)});
@@ -571,12 +611,10 @@ vGGHeight=${p.family === 'fresnel' ? GAMEPLAY_GLASS_HEIGHT_ATTRIBUTE : '0.0'};`)
 				.replace('#include <metalnessmap_fragment>', 'float metalnessFactor=ggMetalness;')
 				.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance=ggEmission;')
 				.replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse*=ggAO;')
-				.replace('#include <lights_physical_fragment>', ShaderChunk.lights_physical_fragment.replace(
-					'float specularIntensityFactor = specularIntensity;', 'float specularIntensityFactor = specularIntensity*ggSpecular;',
-				));
+				.replace('#include <lights_physical_fragment>', nativeSpecular('ggSpecular'));
 		}
 	};
-	material.customProgramCacheKey = () => `gameplay-glass-1:${p.family}:${p.requiredUV.join(',')}:${Boolean(p.textures.S)}`;
+	material.customProgramCacheKey = () => `gameplay-glass-1:${p.family}:${p.requiredUV.join(',')}:${Boolean(p.textures.S)}:${samplerLayoutKey}`;
 	material.addEventListener('dispose', () => maps.forEach((texture) => texture.dispose()));
 	return material;
 }

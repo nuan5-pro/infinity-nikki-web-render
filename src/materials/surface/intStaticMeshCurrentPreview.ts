@@ -1,4 +1,4 @@
-import { DoubleSide, FrontSide, MeshPhysicalMaterial, type Texture } from 'three';
+import type { MeshStandardMaterial, Texture } from 'three';
 import { getEditorMaterialPreviewContext } from '../jewel/characterJewelPreview.js';
 import { INT_STATIC_MESH_CURRENT_ATTRIBUTES } from './intStaticMeshCurrentGeometry.js';
 import {
@@ -6,21 +6,16 @@ import {
 	type FurnitureIntStaticMeshCurrent,
 	type IntStaticMeshCurrentRuntime,
 } from './intStaticMeshCurrentShader.js';
-import { registerMaterialFinalizer } from '../../runtime/materialPreparation.js';
-import { applyEnvironmentLighting } from '../../runtime/environmentLighting.js';
 import { hasIntStaticMeshAnimation } from '../../runtime/materialAnimation.js';
 
-export function createDeferredIntStaticMeshCurrentMaterial(
+export function createIntStaticMeshCurrentPreviewMaterial(
 	profile: FurnitureIntStaticMeshCurrent,
 	sources: Partial<Record<string, Texture | null>>,
-): MeshPhysicalMaterial {
-	const deferred = new MeshPhysicalMaterial({ side: profile.twoSided ? DoubleSide : FrontSide });
-	deferred.userData.intStaticMeshCurrent = profile;
+): MeshStandardMaterial {
 	const animated = hasIntStaticMeshAnimation(profile);
-
 	const runtime: IntStaticMeshCurrentRuntime = {
-		primaryDirection: [NaN, NaN, NaN],
-		primaryColor: [NaN, NaN, NaN],
+		primaryDirection: [0, 0, 1],
+		primaryColor: [1, 1, 1],
 		ready: profile.collection.ready,
 		limitedDirection: [...profile.collection.limitedDirection],
 		sunColor: [...profile.collection.sunColor],
@@ -35,67 +30,50 @@ export function createDeferredIntStaticMeshCurrentMaterial(
 		glintMode: profile.collection.glintMode,
 		nativeCullingSign: 1,
 		nativePrimitiveDeterminantSign: 1,
-		nativeFrontFaceParity: -1,
+		nativeFrontFaceParity: 1,
 	};
 
-	let current: MeshPhysicalMaterial | undefined;
-
-	const update: MeshPhysicalMaterial['onBeforeRender'] = (renderer, scene, camera, geometry, object) => {
+	const material = createIntStaticMeshCurrentMaterial(profile, sources, runtime, (renderer, scene, camera, geometry, object) => {
 		const context = getEditorMaterialPreviewContext(renderer, scene);
 		const count = geometry.getAttribute('position')?.count;
-		if (
-			!geometry.userData.intStaticMeshCurrentNativeFrame ||
-			!count ||
-			INT_STATIC_MESH_CURRENT_ATTRIBUTES.some((name) => geometry.getAttribute(name)?.count !== count)
-		) throw new Error('[IntStaticMesh] actual current native VF streams lost');
+		if (!geometry.userData.intStaticMeshCurrentNativeFrame || !count) {
+			throw new Error('[IntStaticMesh] actual current native VF streams lost');
+		}
+		for (const name of INT_STATIC_MESH_CURRENT_ATTRIBUTES) {
+			if (geometry.getAttribute(name)?.count !== count) {
+				throw new Error('[IntStaticMesh] actual current native VF streams lost');
+			}
+		}
 
 		const sign = Math.sign(object.matrixWorld.determinant());
 		const cameraSign = Math.sign(camera.matrixWorld.determinant());
-		if (![1, -1].includes(sign) || ![1, -1].includes(cameraSign)) throw new Error('[IntStaticMesh] nonsingular actual object/camera required');
+		if ((sign !== 1 && sign !== -1) || (cameraSign !== 1 && cameraSign !== -1)) {
+			throw new Error('[IntStaticMesh] nonsingular actual object/camera required');
+		}
 
 		const view = context.lighting();
-		const native = ([x, y, z]: readonly number[]): [number, number, number] => [x!, -y!, z!];
-		runtime.primaryDirection = native(view.primaryDirection);
-		runtime.primaryColor = view.primaryColor;
-		runtime.limitedDirection = native(view.tod.sunDirectionWorld);
+		runtime.primaryDirection[0] = view.primaryDirection[0]!;
+		runtime.primaryDirection[1] = -view.primaryDirection[1]!;
+		runtime.primaryDirection[2] = view.primaryDirection[2]!;
+		runtime.primaryColor[0] = view.primaryColor[0]!;
+		runtime.primaryColor[1] = view.primaryColor[1]!;
+		runtime.primaryColor[2] = view.primaryColor[2]!;
+		runtime.limitedDirection[0] = view.tod.sunDirectionWorld[0]!;
+		runtime.limitedDirection[1] = -view.tod.sunDirectionWorld[1]!;
+		runtime.limitedDirection[2] = view.tod.sunDirectionWorld[2]!;
 		runtime.swapLightFactor = view.tod.swapLightFactor;
 		runtime.timeOfDayHours = view.tod.minute / 60;
 		runtime.gameTime = runtime.unpausedTime = Math.fround(context.clock());
 		runtime.nativeCullingSign = cameraSign as 1 | -1;
 		runtime.nativePrimitiveDeterminantSign = sign as 1 | -1;
-		runtime.nativeFrontFaceParity = -sign as 1 | -1;
-		current?.userData.intStaticMeshCurrentRefreshUniforms();
-		if (current && animated && !renderer.getRenderTarget() && object.visible)
-			context.draw();
-	};
+		// Three.js already flips gl.frontFace when det(object.matrixWorld) < 0, so gl_FrontFacing
+		// is +1 on visible front faces regardless of root.scale.y.
+		runtime.nativeFrontFaceParity = 1;
+		material.userData.intStaticMeshCurrentRefreshUniforms();
+		if (animated && !renderer.getRenderTarget() && object.visible) context.draw();
+	});
 
-	const finalize: MeshPhysicalMaterial['onBeforeRender'] = (...args) => {
-		if (current) return;
-
-		update(...args);
-		current = applyEnvironmentLighting(createIntStaticMeshCurrentMaterial(profile, sources, runtime, update));
-
-		const data = deferred.userData;
-		const name = deferred.name;
-		const visible = deferred.visible;
-		const toneMapped = deferred.toneMapped;
-		deferred.copy(current);
-		deferred.userData = { ...data, ...current.userData };
-		deferred.name = name;
-		deferred.visible = visible;
-		deferred.toneMapped = toneMapped;
-		deferred.defines = { ...current.defines };
-		current.userData = deferred.userData;
-		deferred.onBeforeCompile = current.onBeforeCompile;
-		deferred.customProgramCacheKey = current.customProgramCacheKey;
-		deferred.needsUpdate = true;
-	};
-
-	registerMaterialFinalizer(deferred, finalize);
-	deferred.onBeforeRender = (...args) => {
-		finalize(...args);
-		update(...args);
-	};
-	deferred.addEventListener('dispose', () => current?.dispose());
-	return deferred;
+	return material;
 }
+
+export { createIntStaticMeshCurrentPreviewMaterial as createDeferredIntStaticMeshCurrentMaterial };

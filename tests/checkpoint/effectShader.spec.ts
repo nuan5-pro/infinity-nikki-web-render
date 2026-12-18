@@ -229,6 +229,7 @@ describe('Masked diamond', () => {
 		expect(material.map).toBeTruthy();
 		expect(material.transparent).toBe(false);
 		expect(shader.fragmentShader.match(/texture2D\(map,/g)).toHaveLength(1);
+		expect(shader.fragmentShader).toContain('+ b * rg.y / max(length(b),0.00001)');
 		expect(shader.fragmentShader).toContain('diffuseColor.a *= paint.a');
 		expect(shader.fragmentShader).toContain('#include <alphatest_fragment>');
 		material.dispose();

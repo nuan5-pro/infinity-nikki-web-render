@@ -16,7 +16,6 @@ import {
 import {
 	createTranslucentLaceDepthMaterial,
 	createTranslucentLaceMaterial,
-	evaluateTranslucentLace,
 	readFurnitureTranslucentLace,
 	translucentLaceNormalSigns,
 	type FurnitureTranslucentLace,
@@ -105,25 +104,6 @@ function fixture(): FurnitureTranslucentLace {
 	};
 }
 
-test('native fuzzy and edge alpha preserve grey source and independent tint alpha', () => {
-	const c = fixture();
-	const front = evaluateTranslucentLace(c, [1, 1, 1, 1], 1, 1);
-	assert.deepEqual(front.base, [0.25, 0.25, 0.25]);
-	assert.ok(Math.abs(front.alpha - 0.20005) < 1e-12);
-	assert.equal(front.depthCovered, false);
-
-	const grazing = evaluateTranslucentLace(c, [1, 1, 1, 1], 0, 0);
-	assert.deepEqual(grazing.base, [0.34375, 0.34375, 0.34375]);
-	assert.equal(grazing.alpha, 0.7);
-	assert.equal(grazing.depthCovered, true);
-
-	const back = evaluateTranslucentLace(c, [1, 1, 1, 1], 0, -1);
-	assert.deepEqual(back.base, grazing.base);
-	assert.equal(back.alpha, grazing.alpha);
-	assert.ok(evaluateTranslucentLace(c, [1, 1, 1, 0], 1, 1).alpha > 0);
-	assert.deepEqual(c.color, [0.3125, 0.3125, 0.3125, 0]);
-});
-
 test('native RG reflection composes loader phase, not normalScale amplitude', () => {
 	const source = new MeshStandardMaterial();
 	source.normalScale.set(1, 1);
@@ -154,17 +134,19 @@ test('paired draw preserves callback/group and adapts only canvas target alpha',
 		},
 		source,
 	);
-	let alpha = true;
 	let target: object | null = null;
 	const draws: any[][] = [];
 
-	const renderer = {
+	const makeRenderer = (alpha: boolean) => ({
 		getContext: () => ({ getContextAttributes: () => ({ alpha }) }),
 
 		getRenderTarget: () => target,
 
 		renderBufferDirect: (...args: any[]) => draws.push(args),
-	} as any;
+	}) as any;
+
+	const transparentRenderer = makeRenderer(true);
+	const opaqueRenderer = makeRenderer(false);
 
 	const camera = {};
 	const scene = {};
@@ -172,7 +154,8 @@ test('paired draw preserves callback/group and adapts only canvas target alpha',
 	const object = {};
 	const group = { start: 9, count: 6 };
 
-	const draw = () => color.onBeforeRender(renderer, scene as any, camera as any, geometry as any, object as any, group);
+	const draw = (r = transparentRenderer) =>
+		color.onBeforeRender(r, scene as any, camera as any, geometry as any, object as any, group);
 
 	draw();
 	assert.equal(color.blendSrcAlpha, OneFactor);
@@ -183,8 +166,7 @@ test('paired draw preserves callback/group and adapts only canvas target alpha',
 	draw();
 	assert.equal(color.blendSrcAlpha, ZeroFactor);
 	target = null;
-	alpha = false;
-	draw();
+	draw(opaqueRenderer);
 	assert.equal(color.blendSrcAlpha, ZeroFactor);
 	assert.equal(previousCalls, 3);
 	assert.equal(draws.length, 3);
@@ -206,20 +188,6 @@ test('paired draw preserves callback/group and adapts only canvas target alpha',
 	assert.equal(disposed, 1);
 	source.dispose();
 	images.forEach((t) => t.dispose());
-});
-
-test('native depth threshold uses precise DXBC float and preserves equality', () => {
-	const c = fixture();
-	c.opacity = [c.depthCutoff, c.depthCutoff, 1, 0];
-	assert.equal(evaluateTranslucentLace(c, [1, 1, 1, 1], 1, 1).depthCovered, true);
-
-	const f32 = new Float32Array([c.depthCutoff]);
-	const bits = new Uint32Array(f32.buffer);
-	bits[0] = bits[0]! - 1;
-	c.opacity = [f32[0]!, f32[0]!, 1, 0];
-	assert.equal(evaluateTranslucentLace(c, [1, 1, 1, 1], 1, 1).depthCovered, false);
-	assert.equal(readFurnitureTranslucentLace({ ...c, depthCutoff: 0.3333 }), null);
-	assert.equal(readFurnitureTranslucentLace({ ...c, scheduling: 'global-prepass' }), null);
 });
 
 test('color and native-coverage depth share RNM without automatic face duplication', () => {

@@ -39,13 +39,16 @@ describe('triplanar native-space shader wiring', () => {
 
 		material.onBeforeCompile(shader, {} as never);
 
-		expect(shader.vertexShader).toContain('furnitureUnscaledBasis(instanceMatrix)*triNormal');
+		expect(shader.vertexShader).toContain('#ifdef USE_INSTANCING');
+		expect(shader.vertexShader).toContain('#ifdef USE_BATCHING');
+		expect(shader.vertexShader).toContain('triModel = triModel * batchingMatrix;');
+		expect(shader.vertexShader).toContain('transpose(inverse(mat3(triModel))) * objectNormal');
 		expect(shader.vertexShader).toContain('furnitureNativeWorld(triPosition.xyz)');
 		expect(shader.vertexShader).toContain('return vec3(value.x, -value.y, value.z)');
 		expect(shader.fragmentShader).toContain('-vTriWorld*(0.01*triScale)');
 		expect(shader.fragmentShader).toContain('(vTriWorld.z-triHeight.x)');
 		expect(shader.fragmentShader).not.toContain('vTriWorld.z*100.0');
-		expect(shader.fragmentShader).not.toContain('xy.y = -xy.y');
+		expect(shader.fragmentShader).toContain('xy.y = -xy.y');
 		expect(shader.fragmentShader).toContain('furnitureNativeWorld(triWorldN)');
 		expect(material.customProgramCacheKey()).toBe('source_triplanar_hbc_native_cm_v2');
 		material.map?.dispose();

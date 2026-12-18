@@ -57,6 +57,7 @@ describe('InkPreview source core', () => {
 		expect(shader.uniforms).toHaveProperty('inkD1');
 		expect(shader.uniforms).toHaveProperty('inkO1');
 		expect(shader.fragmentShader).toContain('rim2+rim1*(1.0-rim2)');
+		expect(shader.fragmentShader).not.toContain('normalRG.y=-normalRG.y');
 		expect(shader.fragmentShader).toContain('inkP[13].rgb,inkP[14].rgb');
 		expect(shader.fragmentShader).toContain('#include <tonemapping_fragment>');
 		expect(shader.fragmentShader).not.toContain('toneMappingExposure=');
@@ -64,12 +65,15 @@ describe('InkPreview source core', () => {
 		material.dispose();
 	});
 
-	it('rejects active unimplemented layer noise or missing actual texture', () => {
+	it('validates required UV channels, finite parameters, and actual texture bindings', () => {
 		const p = fixture();
 		expect(readFurnitureInkPreview(p)).toBe(p);
-		p.parameters[19]![0] = 1;
+		p.parameters[8]![1] = 1;
 		expect(readFurnitureInkPreview(p)).toBeNull();
-		p.parameters[19]![0] = 0;
+		p.parameters[8]![1] = 0;
+		p.parameters[0]![0] = Number.NaN;
+		expect(readFurnitureInkPreview(p)).toBeNull();
+		p.parameters[0]![0] = 0;
 		expect(() => createInkPreviewMaterial(p, {})).toThrow('missing D');
 	});
 });

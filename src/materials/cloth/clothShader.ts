@@ -19,6 +19,7 @@ import {
 	type Material,
 	type Texture,
 } from 'three';
+import { readTextureInputs } from '../textureInputs.js';
 
 type RGB = [number, number, number];
 
@@ -260,6 +261,10 @@ export function createClothMaterial(
 	material.userData.clothNormalSigns = material.normalScale.toArray();
 	if (standard.isMeshStandardMaterial) material.flatShading = standard.flatShading;
 
+	const inputs = readTextureInputs(source.userData);
+	const mainNormalYSign = inputs?.N?.normalEncoding === 'gltf' || inputs?.N?.normalEncoding === 'gltf-rg' ? 1 : -1;
+	const detailInput = source.userData.clothStaticCore ? inputs?.N1 : inputs?.T;
+	const detailNormalYSign = detailInput?.normalEncoding === 'gltf' || detailInput?.normalEncoding === 'gltf-rg' ? 1 : -1;
 	const aniso = cloth.anisoColor.slice(0, 3).some((v) => v !== 0);
 	const uvName = cloth.mainUvChannel === 0 ? 'uv' : `uv${cloth.mainUvChannel}`;
 	const extraUV = new Set<number>([cloth.mainUvChannel]);
@@ -284,6 +289,7 @@ export function createClothMaterial(
 		shader.uniforms.clothPaletteConstant = { value: new Vector4(...cloth.paletteConstant) };
 		shader.uniforms.clothDetailFlatness = { value: cloth.detailFlatness };
 		shader.uniforms.clothTwoSideSign = { value: cloth.twoSideSign };
+		shader.uniforms.clothNormalYSigns = { value: new Vector2(mainNormalYSign, detailNormalYSign) };
 		shader.uniforms.clothRoughness = { value: new Vector2(...cloth.roughness) };
 		shader.uniforms.clothMetalness = { value: new Vector2(...cloth.metalness) };
 		shader.uniforms.clothAo = { value: new Vector2(...cloth.ao) };
@@ -308,24 +314,23 @@ export function createClothMaterial(
 		const paletteUV = extraUV.has(2)
 			? 'mix(vClothMainUV, vClothPaletteUV, clothPaletteUVBlend)'
 			: 'vClothMainUV';
-		// Native PS owns face-dependent map-normal multiplication. Three's default
-		// normal/TBN flips would add a second sign (or invert native UseTwoSideSign=0).
-		// Existing v2 artifacts without this new compiled proof retain their old path.
-		const provedFace = cloth.normalFaceSign !== undefined;
-		const normalBegin = provedFace
+		// When normalFaceSign is specified, apply face-dependent normal sign in the native core
+		// instead of Three's default normal/TBN faceDirection flips.
+		const hasExplicitFaceSign = cloth.normalFaceSign !== undefined;
+		const normalBegin = hasExplicitFaceSign
 			? ShaderChunk.normal_fragment_begin
 				.replace('normal *= faceDirection;', '')
 				.replace('tbn[0] *= faceDirection;', '')
 				.replace('tbn[1] *= faceDirection;', '')
 			: ShaderChunk.normal_fragment_begin;
-		const normalCore = `vec3 clothMainN = clothDecodeNormal(${sample(1, 'vClothMainUV')}.rg);
-vec3 clothDetailN = ${cloth.fourthRole === 'detail-normal' ? `clothDecodeNormal(${sample(3, 'vClothDetailUV')}.rg)` : 'vec3(0.0, 0.0, 1.0)'};
+		const normalCore = `vec3 clothMainN = clothDecodeNormal(${sample(1, 'vClothMainUV')}.rg, clothNormalYSigns.x);
+vec3 clothDetailN = ${cloth.fourthRole === 'detail-normal' ? `clothDecodeNormal(${sample(3, 'vClothDetailUV')}.rg, clothNormalYSigns.y)` : 'vec3(0.0, 0.0, 1.0)'};
 clothDetailN = mix(clothDetailN, vec3(0.0, 0.0, 1.0), clothDetailFlatness);
 vec3 clothT = clothMainN + vec3(0.0, 0.0, 1.0);
 vec3 clothU = clothDetailN * vec3(-1.0, -1.0, 1.0);
 vec3 mapN = normalize(clothT * dot(clothT, clothU) - clothU * clothT.z);
 ${
-	provedFace
+	hasExplicitFaceSign
 		? cloth.normalFaceSign
 			? 'mapN *= 1.0 + (faceDirection - 1.0) * clothTwoSideSign;'
 			: ''
@@ -344,7 +349,8 @@ uniform vec2 clothMaskUVScale;
 varying vec2 vClothMainUV;
 varying vec2 vClothDetailUV;
 varying vec2 vClothMaskUV;
-${extraUV.has(2) ? 'varying vec2 vClothPaletteUV;' : ''}`,
+${extraUV.has(2) ? 'varying vec2 vClothPaletteUV;' : ''}
+${aniso ? 'uniform vec3 clothAnisoTangent;\nvarying vec3 vClothAnisoTangent;' : ''}`,
 			)
 			.replace(
 				'#include <uv_vertex>',
@@ -354,6 +360,21 @@ vClothDetailUV = uv * clothDetailScale;
 vClothMaskUV = ${maskUVName} * clothMaskUVScale;
 ${extraUV.has(2) ? 'vClothPaletteUV = uv2;' : ''}`,
 			);
+		if (aniso) {
+			shader.vertexShader = shader.vertexShader.replace(
+				'#include <begin_vertex>',
+				`#include <begin_vertex>
+vec3 clothViewTangent = clothAnisoTangent;
+#ifdef USE_BATCHING
+clothViewTangent = mat3(batchingMatrix) * clothViewTangent;
+#endif
+#ifdef USE_INSTANCING
+clothViewTangent = mat3(instanceMatrix) * clothViewTangent;
+#endif
+clothViewTangent = normalMatrix * clothViewTangent;
+vClothAnisoTangent = dot(clothViewTangent, clothViewTangent) > 0.0 ? normalize(clothViewTangent) : vec3(0.0);`,
+			);
+		}
 		shader.fragmentShader = shader.fragmentShader
 			.replace(
 				'#include <common>',
@@ -362,11 +383,13 @@ varying vec2 vClothMainUV;
 varying vec2 vClothDetailUV;
 varying vec2 vClothMaskUV;
 ${extraUV.has(2) ? 'varying vec2 vClothPaletteUV;' : ''}
+${aniso ? 'varying vec3 vClothAnisoTangent;' : ''}
 ${[0, 1, 2, 3].map((i) => `uniform sampler2D clothSlot${i};\nuniform vec4 clothConstant${i};`).join('\n')}
 uniform vec4 clothPaletteConstant;
 uniform float clothPaletteUVBlend;
 uniform float clothDetailFlatness;
 uniform float clothTwoSideSign;
+uniform vec2 clothNormalYSigns;
 uniform vec2 clothRoughness;
 uniform vec2 clothMetalness;
 uniform vec2 clothAo;
@@ -374,7 +397,6 @@ uniform vec4 clothEdgeColor;
 uniform float clothEdgePower;
 uniform vec2 clothDiffuseEdge;
 uniform vec4 clothAnisoColor;
-uniform vec3 clothAnisoTangent;
 uniform float clothAnisoBaseMix;
 uniform float clothAnisoRoughness;
 uniform vec2 clothAnisoScale;
@@ -390,8 +412,9 @@ float clothAO;
 vec3 clothEdge;
 vec3 clothAniso;
 vec3 clothShadowBase;
-vec3 clothDecodeNormal(vec2 rg) {
+vec3 clothDecodeNormal(vec2 rg, float ySign) {
   vec2 xy = rg * 2.0 - 1.0;
+  xy.y *= ySign;
   return vec3(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
 }`,
 			)
@@ -419,8 +442,8 @@ diffuseColor.a = 1.0;`,
 			.replace(
 				'#include <normal_fragment_maps>',
 				`${ShaderChunk.normal_fragment_maps.replace('vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;', normalCore)}
-${cloth.normalOutputFaceSign ? 'normal *= faceDirection;' : ''}
-vec3 clothView = normalize(vViewPosition);
+${cloth.normalOutputFaceSign ? '#ifdef USE_NORMALMAP_TANGENTSPACE\nnormal *= faceDirection;\n#endif' : ''}
+vec3 clothView = isOrthographic ? vec3(0.0, 0.0, 1.0) : normalize(vViewPosition);
 float clothNV = dot(normal, clothView);
 float clothF = max(abs(1.0 - max(clothNV, 0.0)), 0.0001);
 float clothEdgeF = pow(clothF, clothEdgePower);
@@ -435,7 +458,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, clothDesaturated, clothEdgeF);`
 clothAniso = vec3(0.0);
 ${
 	aniso
-		? `vec3 clothAxis = cross(mat3(viewMatrix) * clothAnisoTangent, normal);
+		? `vec3 clothAxis = cross(vClothAnisoTangent, normal);
 float clothAxisLength = dot(clothAxis, clothAxis);
 if (clothAxisLength > 0.0) {
   clothAxis *= inversesqrt(clothAxisLength);
@@ -480,8 +503,8 @@ totalEmissiveRadiance += clothShadowBase * clothShadowColor * (1.0 - dot(normal,
 #endif
 // Native edge/aniso emission alpha can be negative. Preserve cancellation;
 // display tonemapping happens after reflected + emitted light, not here.
-#if defined(USE_INSTANCING_COLOR) || defined(USE_BATCHING_COLOR)
-totalEmissiveRadiance *= vColor;
+#if defined(USE_COLOR) || defined(USE_COLOR_ALPHA)
+totalEmissiveRadiance *= vColor.rgb;
 #endif`,
 			)
 			.replace(

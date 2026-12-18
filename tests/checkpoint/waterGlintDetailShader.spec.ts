@@ -73,6 +73,7 @@ describe('GlintFlow inexpensive detail augmentation', () => {
 		material.onBeforeCompile(shader as never, undefined as never);
 		expect(shader.fragmentShader).toContain('texture2D( map, wgdBaseUV )');
 		expect(shader.fragmentShader).toContain('wgdDetailN.z=0.0');
+		expect(shader.fragmentShader).toContain('wgdDetailN.y=-wgdDetailN.y;');
 		expect(shader.fragmentShader).toContain('mapN=normalize(wgdT*dot(wgdT,wgdU)-wgdU*wgdT.z)');
 		expect(shader.fragmentShader).toContain('#include <tonemapping_fragment>');
 		expect(shader.fragmentShader).toContain('#include <colorspace_fragment>');

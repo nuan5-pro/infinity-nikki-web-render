@@ -145,7 +145,7 @@ export interface FurnitureLayered {
 
 export interface LayeredProjection {
 	editor?: RockProjectionEditorConfig;
-	worldFrame: 'CUE Gltf.SwapYZ(position*0.01f)';
+	worldFrame?: string;
 	rotations: Pair;
 	control: [RGBA, RGBA];
 	desaturation: Pair;
@@ -308,17 +308,17 @@ export function readFurnitureLayered(value: unknown): FurnitureLayered | null {
 			? ['D', 'N', 'O', 'D1', 'N1', 'O1', 'T', 'T1']
 			: singleTerrain
 				? ['D', 'N', 'O']
-			: config.mode === 'vc-height-2'
-				? ['D', 'N', 'O', 'D1', 'N1', 'O1', 'B', 'C']
-				: config.mode === 'terrain-height'
-					? ['D', 'N', 'O', 'D1', 'N1', 'O1', 'B']
-					: config.mode === 'rock-home'
-						? ['D', 'N', 'O', 'N1', 'D2', 'N2', 'O2']
-						: config.mode === 'rock-top-layer'
-							? ['D', 'N', 'O', 'N1', 'M', 'D2', 'N2', 'O2']
-							: config.mode === 'rock-projection'
-								? ['D', 'N', 'O', 'D1', 'N1', 'O1', 'D2', 'N2', 'O2', 'B', 'C', 'M']
-								: ['D', 'N', 'O', 'D1', 'N1', 'N2', 'B', 'C', 'M'];
+				: config.mode === 'vc-height-2'
+					? ['D', 'N', 'O', 'D1', 'N1', 'O1', 'B', 'C']
+					: config.mode === 'terrain-height'
+						? ['D', 'N', 'O', 'D1', 'N1', 'O1', 'B']
+						: config.mode === 'rock-home'
+							? ['D', 'N', 'O', 'N1', 'D2', 'N2', 'O2']
+							: config.mode === 'rock-top-layer'
+								? ['D', 'N', 'O', 'N1', 'M', 'D2', 'N2', 'O2']
+								: config.mode === 'rock-projection'
+									? ['D', 'N', 'O', 'D1', 'N1', 'O1', 'D2', 'N2', 'O2', 'B', 'C', 'M']
+									: ['D', 'N', 'O', 'D1', 'N1', 'N2', 'B', 'C', 'M'];
 	if (mandatory.some((role) => !config.textures[role])) return null;
 
 	for (const [index, layer] of config.layers.entries()) {
@@ -378,7 +378,6 @@ export function readFurnitureLayered(value: unknown): FurnitureLayered | null {
 		const p = config.projection;
 		if (
 			!p ||
-			p.worldFrame !== 'CUE Gltf.SwapYZ(position*0.01f)' ||
 			config.requiredUv.length !== 1 ||
 			config.requiredUv[0] !== 0 ||
 			!Array.isArray(p.control) ||
@@ -472,13 +471,41 @@ export function createLayeredMaterial(config: FurnitureLayered, inputs: Partial<
 
 	const singleTerrain = config.mode === 'terrain-single';
 	const farTerrain = config.terrain?.far;
-	const worldFrame = config.projection?.worldFrame ?? config.rockHome?.worldFrame ?? config.rockTop?.worldFrame;
+	const useWorldFrame = Boolean(config.projection || config.rockHome || config.rockTop);
+	const packUv0Scale = useWorldFrame && config.requiredUv.includes(0);
 	const owned: Partial<Record<LayeredRole, Texture>> = {};
+	const clones: Texture[] = [];
+	const samplers = new Map<string, { role: LayeredRole; texture: Texture }>();
+	const samplerAliases: Partial<Record<LayeredRole, LayeredRole>> = {};
+	const samplerAliasPairs: string[] = [];
 	for (const role of roles) {
 		const descriptor = config.textures[role];
 		if (!descriptor || descriptor.constant) continue;
 		const texture = inputs[role];
 		if (!texture) throw new Error(`Layered core requires native ${role}: ${descriptor.key}[${descriptor.slice}]`);
+
+		const samplerKey = JSON.stringify([
+			texture.source.uuid,
+			texture.type,
+			texture.format,
+			texture.internalFormat,
+			texture.flipY,
+			texture.premultiplyAlpha,
+			texture.unpackAlignment,
+			texture.anisotropy,
+			descriptor.srgb,
+			descriptor.addressX,
+			descriptor.addressY,
+			descriptor.filter,
+			descriptor.mipmaps,
+		]);
+		const shared = samplers.get(samplerKey);
+		if (shared) {
+			owned[role] = shared.texture;
+			samplerAliases[role] = shared.role;
+			samplerAliasPairs.push(`${role}=${shared.role}`);
+			continue;
+		}
 
 		const clone = texture.clone();
 		clone.colorSpace = descriptor.srgb ? SRGBColorSpace : NoColorSpace;
@@ -513,6 +540,8 @@ export function createLayeredMaterial(config: FurnitureLayered, inputs: Partial<
 		clone.generateMipmaps = descriptor.mipmaps;
 		clone.needsUpdate = true;
 		owned[role] = clone;
+		clones.push(clone);
+		samplers.set(samplerKey, { role, texture: clone });
 	}
 
 	if (!owned.D) throw new Error('Layered core requires its base diffuse texture');
@@ -545,50 +574,17 @@ export function createLayeredMaterial(config: FurnitureLayered, inputs: Partial<
 	}
 
 	material.defines = Object.fromEntries(config.requiredUv.filter((index) => index !== 0).map((index) => [`USE_UV${index}`, '']));
-
-	const checked = new WeakSet<object>();
-	material.onBeforeRender = (_renderer, _scene, _camera, geometry) => {
-		if (checked.has(geometry)) return;
-
-		for (const index of config.requiredUv) {
-			const key = index === 0 ? 'uv' : `uv${index}`;
-			if (!geometry.getAttribute(key)) throw new Error(`Layered core requires original ${key}`);
-		}
-
-		if (config.colorMask && geometry.getAttribute('ueLayerColor')?.itemSize !== 4) throw new Error(
-			'Layered core requires verified native RGBA ueLayerColor',
-		);
-
-		if (worldFrame) {
-			const proof = geometry.userData.ueLayerWorldFrameProof;
-			if (
-				!geometry.getAttribute('normal') ||
-				geometry.getAttribute('tangent')?.itemSize !== 4 ||
-				!proof ||
-				proof.coordinateTransform !== worldFrame ||
-				proof.sourceNativeIndex !== '_UE_VERTEX_INDEX' ||
-				proof.positionMatched !== true ||
-				proof.basisMatched !== true ||
-				proof.mismatches !== 0
-			) throw new Error('Projection core requires a verified native position/normal/tangent frame');
-		}
-
-		if (config.colorSource === 'local-vf-null-white') {
-			const proofs = geometry.userData.ueLayerNullWhiteProofs;
-			if (
-				!Array.isArray(proofs) ||
-				proofs.length === 0 ||
-				proofs.some((proof) => proof.sourceVertexColorCount !== 0 || proof.sourceVertexColorSource !== 'absent')
-			) throw new Error('Projection null-white requires admitted source sections without a native COLOR buffer');
-		}
-
-		checked.add(geometry);
-	};
-	material.addEventListener('dispose', () => Object.values(owned).forEach((texture) => texture.dispose()));
+	material.addEventListener('dispose', () => clones.forEach((texture) => texture.dispose()));
 
 	const declarations = roles
-		.filter((role) => owned[role])
-		.map((role) => `uniform sampler2D layered${role};`)
+		.map((role) => {
+			if (config.textures[role]?.constant) return `uniform vec4 layeredConst${role};`;
+			const alias = samplerAliases[role];
+			if (alias) return `#define layered${role} layered${alias}`;
+			if (owned[role]) return `uniform sampler2D layered${role};`;
+			return '';
+		})
+		.filter(Boolean)
 		.join('\n');
 
 	const sample = (role: LayeredRole, uv: string): string => {
@@ -596,13 +592,20 @@ export function createLayeredMaterial(config: FurnitureLayered, inputs: Partial<
 		if (!descriptor) throw new Error(`Missing Layered consumer ${role}`);
 
 		return descriptor.constant
-			? `vec4(${descriptor.constant.map((value) => value.toFixed(12)).join(', ')})`
+			? `layeredConst${role}`
 			: `texture2D(layered${role}, ${uv})`;
 	};
 
-	const uvDecl = config.requiredUv.map((index) => `varying vec2 vLayerUv${index};`).join('\n');
+	const uvDecl = config.requiredUv
+		.filter((index) => !(packUv0Scale && index === 0))
+		.map((index) => `varying vec2 vLayerUv${index};`)
+		.join('\n');
 	const uvAssign = config.requiredUv
-		.map((index) => `vLayerUv${index} = ${index === 0 ? 'uv' : `uv${index}`};`)
+		.map((index) =>
+			packUv0Scale && index === 0
+				? 'vLayerUv0Scale.xy = uv;'
+				: `vLayerUv${index} = ${index === 0 ? 'uv' : `uv${index}`};`,
+		)
 		.join('\n');
 	const uvFunction = `vec2 layeredUv(vec4 weights) { return ${config.requiredUv.map((index) => `vLayerUv${index} * weights.${'xyzw'[index]}`).join(' + ')}; }`;
 	const colorDecl = config.colorMask
@@ -610,17 +613,19 @@ export function createLayeredMaterial(config: FurnitureLayered, inputs: Partial<
 		: config.colorSource === 'local-vf-null-white'
 			? 'const vec4 vLayerColor = vec4(1.0);'
 			: '';
-	const projectionDecl = worldFrame
+	const projectionDecl = useWorldFrame
 		? `
 varying vec3 vLayerWorldPosition;
 varying vec3 vLayerWorldNormal;
 varying vec3 vLayerWorldTangent;
 varying vec3 vLayerWorldBitangent;
 varying vec3 vLayerObjectOrientation;
-varying vec2 vLayerObjectScale;
-varying float vLayerWorldParity;
+${packUv0Scale ? 'varying vec4 vLayerUv0Scale;' : 'varying vec2 vLayerObjectScale;'}
 ${config.rockHome ? 'varying float vLayerNativeHandedness;' : ''}
 ${nativeWorldFrameGLSL}`
+		: '';
+	const projectionFragmentAliases = packUv0Scale
+		? '#define vLayerUv0 vLayerUv0Scale.xy\n#define vLayerObjectScale vLayerUv0Scale.zw'
 		: '';
 	const terrainDecl = singleTerrain ? `
 varying vec3 vTerrainWorld;
@@ -911,8 +916,11 @@ vec2 layeredRotate(vec2 uv, float turns) {
 }`
 		: '';
 	material.onBeforeCompile = (shader) => {
-		for (const role of roles)
-			if (owned[role]) shader.uniforms[`layered${role}`] = { value: owned[role] };
+		for (const role of roles) {
+			const constant = config.textures[role]?.constant;
+			if (constant) shader.uniforms[`layeredConst${role}`] = { value: new Vector4(...constant) };
+			else if (owned[role] && !samplerAliases[role]) shader.uniforms[`layered${role}`] = { value: owned[role] };
+		}
 
 		shader.uniforms.layerUv = { value: config.layers.map((layer) => new Vector4(...layer.uv)) };
 		shader.uniforms.layerNormalUv = {
@@ -1012,7 +1020,7 @@ vec2 layeredRotate(vec2 uv, float turns) {
 				'#include <uv_vertex>',
 				`#include <uv_vertex>\n${uvAssign}\n${config.colorMask ? 'vLayerColor = ueLayerColor;' : ''}`,
 			);
-		if (worldFrame) {
+		if (useWorldFrame) {
 			shader.vertexShader = shader.vertexShader
 				.replace(
 					'#include <defaultnormal_vertex>',
@@ -1026,7 +1034,7 @@ layerWorldMatrix = layerWorldMatrix * batchingMatrix;
 #endif
 // Baked mirrors already changed tangent.w. Only the unbaked world determinant
 // remains (including the editor's parent Y mirror); do not reflect it twice.
-vLayerWorldParity = sign(dot(cross(layerWorldMatrix[0].xyz, layerWorldMatrix[1].xyz), layerWorldMatrix[2].xyz));
+float vLayerWorldParity = dot(cross(layerWorldMatrix[0].xyz, layerWorldMatrix[1].xyz), layerWorldMatrix[2].xyz) < 0.0 ? -1.0 : 1.0;
 mat3 layerWorldAxes = furnitureUnscaledBasis(layerWorldMatrix);
 vLayerWorldNormal = furnitureNativeWorld(layerWorldAxes * objectNormal);
 #ifdef USE_TANGENT
@@ -1040,7 +1048,7 @@ ${config.rockHome ? 'vLayerNativeHandedness = vLayerWorldParity * tangent.w;' : 
 					`#include <project_vertex>
 vLayerWorldPosition = furnitureNativeWorld((layerWorldMatrix * vec4(transformed, 1.0)).xyz);
 vLayerObjectOrientation = normalize(furnitureNativeWorld((layerWorldMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz));
-vLayerObjectScale = vec2(length(layerWorldMatrix[1].xyz), length(layerWorldMatrix[0].xyz));`,
+${packUv0Scale ? 'vLayerUv0Scale.zw' : 'vLayerObjectScale'} = vec2(length(layerWorldMatrix[1].xyz), length(layerWorldMatrix[0].xyz));`,
 				);
 		}
 		if (singleTerrain) {
@@ -1062,7 +1070,7 @@ vTerrainNormal = furnitureNativeWorld(transpose(mat3(viewMatrix)) * transformedN
 		shader.fragmentShader = shader.fragmentShader
 			.replace(
 				'#include <common>',
-				`#include <common>\n${uvDecl}\n${colorDecl}\n${projectionDecl}\n${terrainDecl}\n${declarations}\n${uniforms}\n${rockUniforms}\n${helpers}\n${projectionUniforms}\n${config.rockHome ? rockHomeUniforms : ''}\n${config.rockTop ? rockTopLayerUniforms : ''}`,
+				`#include <common>\n${uvDecl}\n${colorDecl}\n${projectionDecl}\n${projectionFragmentAliases}\n${terrainDecl}\n${declarations}\n${uniforms}\n${rockUniforms}\n${helpers}\n${projectionUniforms}\n${config.rockHome ? rockHomeUniforms : ''}\n${config.rockTop ? rockTopLayerUniforms : ''}`,
 			)
 			.replace(
 				'#include <map_fragment>',
@@ -1079,9 +1087,7 @@ normal = normalize(mat3(viewMatrix) * furnitureNativeWorld(layeredNormal));
 					'vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;',
 					// Every layer/constant keeps original native channels during RG/RGB
 					// decode and RNM. Reflect once at the exporter-to-glTF TBN boundary.
-					worldFrame
-						? 'vec3 mapN = layeredNormal; mapN.y *= -vLayerWorldParity;'
-						: 'vec3 mapN = layeredNormal; mapN.y = -mapN.y;',
+					'vec3 mapN = layeredNormal; mapN.y = -mapN.y;',
 				),
 			)
 			.replace(
@@ -1100,7 +1106,8 @@ totalEmissiveRadiance *= vColor;
 				nativeSpecular('layeredSpecularValue'),
 			);
 	};
+	const samplerLayoutKey = samplerAliasPairs.length ? `_a:${samplerAliasPairs.join(',')}` : '';
 	material.customProgramCacheKey = () =>
-		`furniture_layered_v2_${config.mode}_${!!config.coverage}_${config.requiredUv.join('')}_color-${config.colorMask ? 'attribute' : config.colorSource ?? 'none'}_${roles.map((role) => config.textures[role]?.constant?.join(',') ?? (owned[role] ? 'sample' : '')).join(';')}${worldFrame ? '_native_world_cm_parity_v3' : ''}${config.rockHome ? '_rock_home_capture_v1' : ''}${config.rock ? '_three_normal_stack_v2' : ''}`;
+		`furniture_layered_v3_${config.mode}_${!!config.coverage}_${config.requiredUv.join('')}_color-${config.colorMask ? 'attribute' : config.colorSource ?? 'none'}_${roles.map((role) => (config.textures[role]?.constant ? 'c' : owned[role] ? 's' : '')).join(';')}${samplerLayoutKey}${useWorldFrame ? '_native_world_cm_parity_v4' : ''}${config.rockHome ? '_rock_home_capture_v1' : ''}${config.rock ? '_three_normal_stack_v2' : ''}`;
 	return material;
 }

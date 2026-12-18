@@ -4,7 +4,7 @@ import {
 	DoubleSide,
 	LinearFilter,
 	LinearMipmapLinearFilter,
-	MeshPhysicalMaterial,
+	MeshStandardMaterial,
 	MirroredRepeatWrapping,
 	NearestFilter,
 	NearestMipmapNearestFilter,
@@ -14,6 +14,7 @@ import {
 	Vector4,
 	type Texture,
 } from 'three';
+import { nativeWorldFrameGLSL } from '../nativeWorldFrame.js';
 
 interface SphereTexture {
 	parameter: string;
@@ -56,6 +57,7 @@ export function readFurnitureSphereBillboardCurrent(value: unknown): FurnitureSp
 }
 
 const declarations = /* glsl */ `
+${nativeWorldFrameGLSL}
 uniform vec4 sbMaterial[36];uniform sampler2D sbN,sbD,sbD1,sbO,sbO1,sbO2,sbM,sbS;
 uniform highp sampler2DArray sbB;uniform float sbCubeScale;
 varying vec4 vSBUV;varying vec3 vSBWorld;varying float vSBShapeSelector;
@@ -88,10 +90,10 @@ void sphereBillboardPreview(){
   vec3 grey=vec3(dot(base,vec3(.3,.59,.11))),soft=mix(base,grey,.5);
   float rim=pow(max(1.0-sphereNormal.z,.0001),max(sbMaterial[11].z,.001));
   vec3 cap=texture2D(sbO,sphereNormal.xy*vec2(.5,-.5)+.5).rgb*sbMaterial[17].rgb;
-  vec3 view=normalize(cameraPosition-vSBWorld);
+  vec3 view=isOrthographic?vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2]):normalize(cameraPosition-vSBWorld);
   vec3 worldNormal=normalize(vec3(viewMatrix[0][0],viewMatrix[1][0],viewMatrix[2][0])*sphereNormal.x+
     vec3(viewMatrix[0][1],viewMatrix[1][1],viewMatrix[2][1])*sphereNormal.y+view*sphereNormal.z);
-  vec3 reflection=reflect(-view,worldNormal);
+  vec3 reflection=furnitureNativeWorld(reflect(-view,worldNormal));
   vec2 cubeUV=vec2(fract(atan(-reflection.x,-reflection.z)/6.28318530718),1.0-acos(clamp(reflection.y,-1.0,1.0))/3.14159265359);
   vec3 hdr=texture2D(sbS,cubeUV).rgb*sbCubeScale*sbMaterial[16].rgb;
   vec3 color=base+soft*(rim*sbMaterial[14].rgb+cap+hdr);
@@ -113,8 +115,8 @@ export function createSphereBillboardCurrentMaterial(
 	p: FurnitureSphereBillboardCurrent,
 	sources: Partial<Record<string, Texture | null>>,
 	runtime: SphereBillboardCurrentRuntime = {},
-	update?: MeshPhysicalMaterial['onBeforeRender'],
-): MeshPhysicalMaterial {
+	update?: MeshStandardMaterial['onBeforeRender'],
+): MeshStandardMaterial {
 	if (!readFurnitureSphereBillboardCurrent(p)) throw new Error('[SphereBillboard] source profile required');
 
 	const uniforms: Record<string, { value: unknown }> = {
@@ -157,7 +159,7 @@ export function createSphereBillboardCurrentMaterial(
 		uniforms[`sb${role}`] = { value: tex };
 	}
 
-	const material = new MeshPhysicalMaterial({ side: DoubleSide, roughness: 0.3 });
+	const material = new MeshStandardMaterial({ side: DoubleSide, roughness: 0.3 });
 	material.userData.sphereBillboardCurrent = p;
 	material.userData.sphereBillboardCurrentUniforms = uniforms;
 	if (update) material.onBeforeRender = update;

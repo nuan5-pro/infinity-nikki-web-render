@@ -2,7 +2,7 @@ import { Vector3, Vector4 } from 'three';
 import type { LayeredRole } from './layeredShader.js';
 
 export interface LayeredRockTopLayer {
-	worldFrame: 'CUE Gltf.SwapYZ(position*0.01f)';
+	worldFrame?: string;
 	tiling: number;
 	uvSwitch: number;
 	normalIntensity: number;
@@ -19,7 +19,6 @@ export function validRockTopLayer(value: unknown): value is LayeredRockTopLayer 
 	if (!value || typeof value !== 'object') return false;
 
 	const config = value as LayeredRockTopLayer;
-	if (config.worldFrame !== 'CUE Gltf.SwapYZ(position*0.01f)') return false;
 
 	for (const key of [
 		'tiling',
@@ -110,7 +109,7 @@ float rockVertexRed = vLayerColor.r;
 float rockVertexWeight = clamp(rockVertexRed + (2.0 * rockEdge - 1.0) *
   layerEdge.z * 4.0 * rockVertexRed * (1.0 - rockVertexRed), 0.0, 1.0);
 rockTopWeight *= rockVertexWeight;` : `
-// The proven LocalVF null-white stream makes the edge perturbation zero.
+// Constant white vertex stream leaves edge perturbation at zero.
 rockTopWeight *= vLayerColor.r;`}
 rockTopWeight = clamp(rockTopWeight * (1.0 + 2.0 * rockTopMask.z) - rockTopMask.z, 0.0, 1.0);
 vec2 rockTopUV = mix(vLayerWorldPosition.xy * 0.00125, vLayerUv0, rockTopUvSwitch) * rockTopTiling;

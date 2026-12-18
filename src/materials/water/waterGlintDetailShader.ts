@@ -118,6 +118,7 @@ mapN.xy*=wgdIntensity.w;
 vec3 wgdDetailN=texture2D(wgdDetail,vWGDuv*wgdDetailUV.xy+wgdDetailUV.zw+wgdVector*.5*wgdIntensity.x*wgdIntensity.y).rgb;
 ${p.textures.O!.bc5ZeroB ? 'wgdDetailN.z=0.0;' : ''}
 wgdDetailN.xy*=wgdIntensity.z;
+wgdDetailN.y=-wgdDetailN.y;
 vec3 wgdT=mapN+vec3(0,0,1),wgdU=wgdDetailN*vec3(-1,-1,1);
 mapN=normalize(wgdT*dot(wgdT,wgdU)-wgdU*wgdT.z);
 mapN.xy*=sign(normalScale);`,

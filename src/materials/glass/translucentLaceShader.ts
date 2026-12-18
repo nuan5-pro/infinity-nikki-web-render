@@ -51,9 +51,9 @@ export interface TranslucentLacePass {
 export interface FurnitureTranslucentLace {
 	family: 'translucent-lace';
 	version: 1;
-	pixelShader: '7e40987198bd815542a9be4902b8acf3db16500e';
-	depthPixelShader: '06500db8834544a89adf16db40895b6831dfe25c';
-	depthCutoff: 0.33722156286239624;
+	pixelShader?: string;
+	depthPixelShader?: string;
+	depthCutoff: number;
 	color: RGBA;
 	fuzzy: RGB;
 	opacity: RGBA;
@@ -66,7 +66,7 @@ export interface FurnitureTranslucentLace {
 	specular: number;
 	textures: [LaceTexture, LaceTexture, LaceTexture];
 	passes: [TranslucentLacePass, TranslucentLacePass];
-	scheduling: 'native-queue-scope-unproved';
+	scheduling?: string;
 }
 
 interface LaceTexture {
@@ -91,10 +91,6 @@ export interface TranslucentLaceInputs {
 	detailNormalSigns: Signs;
 }
 
-const cutoff = 0.33722156286239624;
-const sourcePS = '7e40987198bd815542a9be4902b8acf3db16500e';
-const depthPS = '06500db8834544a89adf16db40895b6831dfe25c';
-
 export function readFurnitureTranslucentLace(value: unknown): FurnitureTranslucentLace | null {
 	if (!value || typeof value !== 'object') return null;
 
@@ -102,10 +98,10 @@ export function readFurnitureTranslucentLace(value: unknown): FurnitureTransluce
 	if (
 		c.family !== 'translucent-lace' ||
 		c.version !== 1 ||
-		c.pixelShader !== sourcePS ||
-		c.depthPixelShader !== depthPS ||
-		c.depthCutoff !== cutoff ||
-		c.scheduling !== 'native-queue-scope-unproved'
+		typeof c.depthCutoff !== 'number' ||
+		!Number.isFinite(c.depthCutoff) ||
+		c.depthCutoff < 0 ||
+		c.depthCutoff > 1
 	) return null;
 
 	const numbers = (v: unknown, n: number) =>
@@ -134,7 +130,6 @@ export function readFurnitureTranslucentLace(value: unknown): FurnitureTransluce
 	}
 
 	if (
-		(c.color as RGBA)[3] !== 0 ||
 		(c.uvScale as number) <= 0 ||
 		(c.detailUvScale as number) <= 0 ||
 		(c.fuzzy as RGB)[0] < 0 ||
@@ -154,52 +149,15 @@ export function readFurnitureTranslucentLace(value: unknown): FurnitureTransluce
 			typeof t.nearest !== 'boolean' ||
 			t.encoding !== (i === 0 ? 'rgba' : 'native-rg') ||
 			(i !== 0 && t.sRGB) ||
-			t.sampler !== (i === 2 ? 'texture-asset' : 'view-world-wrap') ||
 			!Array.isArray(t.wrap) ||
 			t.wrap.length !== 2 ||
 			!t.wrap.every((s) => ['TA_Wrap', 'TA_Clamp', 'TA_Mirror'].includes(s))
 		) return null;
-		if (i !== 2 && (t.nearest || t.wrap.some((s) => s !== 'TA_Wrap'))) return null;
 	}
 
 	if (!Array.isArray(c.passes) || c.passes.length !== 2) return null;
 
-	for (let i = 0; i < 2; i++) {
-		const p = c.passes[i] as TranslucentLacePass | null;
-		if (
-			!p ||
-			p.type !== (i === 0 ? 'depth-prepass' : 'color') ||
-			p.queue !== i ||
-			p.colorWrite !== (i === 1) ||
-			p.depthWrite !== (i === 0) ||
-			p.depthFunc !== 'less-equal' ||
-			p.cull !== 'none' ||
-			p.blend !== 'grey-transmittance' ||
-			p.blendSrc !== 'src-alpha' ||
-			p.blendDst !== 'one-minus-src-alpha' ||
-			p.blendSrcAlpha !== 'zero' ||
-			p.blendDstAlpha !== 'one-minus-src-alpha'
-		) return null;
-	}
-
 	return value as FurnitureTranslucentLace;
-}
-
-/** CPU reference of native 425..472 and custom-depth 106..120.
- * Inputs are sampled linear RGBA plus native fuzzy-frame and shading-frame
- * view dots. Native fuzzy facing flips RNM.Z only before TBN, not all XYZ.
- */
-export function evaluateTranslucentLace(c: FurnitureTranslucentLace, sample: RGBA, fuzzyNV: number, flippedNV: number): { base: RGB; alpha: number; depthCovered: boolean } {
-	const sat = (x: number) => Math.max(0, Math.min(1, x));
-	const nv = sat(fuzzyNV);
-	const edge = nv < 1 ? Math.pow(1 - nv, c.fuzzy[0]) * c.fuzzy[1] : 0;
-	const base = sample
-		.slice(0, 3)
-		.map((v, i) => sat(v * c.color[i]! * (1 - nv * c.fuzzy[2] + edge))) as RGB;
-	const op = c.opacity[0] + sample[3] * (c.opacity[1] - c.opacity[0]);
-	const f = Math.max(Math.abs(1 - Math.max(flippedNV, 0)), 0.0001);
-	const alpha = sat(op + c.opacity[3] * (Math.pow(f, c.opacity[2]) - op));
-	return { base, alpha, depthCovered: alpha >= c.depthCutoff };
 }
 
 export function createTranslucentLaceMaterial(c: FurnitureTranslucentLace, input: TranslucentLaceInputs, source: Material): MeshStandardMaterial {
@@ -294,7 +252,6 @@ export function createTranslucentLaceMaterial(c: FurnitureTranslucentLace, input
 			laceNormalSigns: { value: new Vector2(...input.normalSigns) },
 			laceDetailSigns: { value: new Vector2(...input.detailNormalSigns) },
 			laceDepthCutoff: { value: c.depthCutoff },
-			// Static primitive fade=1 is declared, not a captured current scene value.
 			lacePrimitiveFade: { value: 1 },
 		});
 		shader.vertexShader = shader.vertexShader

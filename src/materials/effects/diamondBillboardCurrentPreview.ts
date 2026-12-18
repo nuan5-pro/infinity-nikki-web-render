@@ -1,4 +1,4 @@
-import { DoubleSide, MeshPhysicalMaterial, Vector4, type Texture } from 'three';
+import { Vector4, type BufferGeometry, type MeshStandardMaterial, type Texture } from 'three';
 import { getEditorMaterialPreviewContext } from '../jewel/characterJewelPreview.js';
 import { DIAMOND_BILLBOARD_CURRENT_ATTRIBUTES } from './diamondBillboardCurrentGeometry.js';
 import {
@@ -6,78 +6,63 @@ import {
 	type DiamondBillboardCurrentRuntime,
 	type FurnitureDiamondBillboardCurrent,
 } from './diamondBillboardCurrentShader.js';
-import { registerMaterialFinalizer } from '../../runtime/materialPreparation.js';
 import { applyEnvironmentLighting } from '../../runtime/environmentLighting.js';
+
+const validatedGeometries = new WeakSet<BufferGeometry>();
 
 export function createDeferredDiamondBillboardCurrentMaterial(
 	profile: FurnitureDiamondBillboardCurrent,
 	sources: Partial<Record<string, Texture | null>>,
-): MeshPhysicalMaterial {
-	const deferred = new MeshPhysicalMaterial({ side: DoubleSide, alphaTest: 0.3333 });
-	deferred.userData.diamondBillboardCurrent = profile;
+): MeshStandardMaterial {
+	const primaryDirection = [0, 0, 1];
+	const primaryColor = [1, 1, 1];
+	const sunDirection = [...profile.collection.dirLightVectorLimited];
+	const viewportSize = [1, 1];
 
 	const runtime: DiamondBillboardCurrentRuntime = {
-		primaryDirection: [NaN, NaN, NaN],
-		primaryColor: [NaN, NaN, NaN],
-		sunDirection: [NaN, NaN, NaN],
-		swapLightFactor: NaN,
-		timeOfDayHours: NaN,
-		viewport: [NaN, NaN],
-		inverseProjectionX: NaN,
+		primaryDirection,
+		primaryColor,
+		sunDirection,
+		swapLightFactor: 1,
+		timeOfDayHours: 12,
+		viewport: viewportSize,
+		inverseProjectionX: 1,
 	};
 
 	const viewport = new Vector4();
-	let current: MeshPhysicalMaterial | undefined;
 
-	const update: MeshPhysicalMaterial['onBeforeRender'] = (renderer, scene, camera, geometry) => {
+	const update: MeshStandardMaterial['onBeforeRender'] = (renderer, scene, camera, geometry) => {
 		const context = getEditorMaterialPreviewContext(renderer, scene);
-		const count = geometry.getAttribute('position')?.count;
-		if (
-			!geometry.userData.diamondBillboardCurrentNativeFrame ||
-			!count ||
-			DIAMOND_BILLBOARD_CURRENT_ATTRIBUTES.some((name) => geometry.getAttribute(name)?.count !== count)
-		) throw new Error('[DiamondBillboard] native source streams lost');
+		if (!validatedGeometries.has(geometry)) {
+			const count = geometry.getAttribute('position')?.count;
+			if (
+				!geometry.userData.diamondBillboardCurrentNativeFrame ||
+				!count ||
+				DIAMOND_BILLBOARD_CURRENT_ATTRIBUTES.some((name) => geometry.getAttribute(name)?.count !== count)
+			) throw new Error('[DiamondBillboard] native source streams lost');
+			validatedGeometries.add(geometry);
+		}
 
 		const view = context.lighting();
-		const native = (v: readonly number[]) => [v[0]!, -v[1]!, v[2]!];
-		runtime.primaryDirection = native(view.primaryDirection);
-		runtime.primaryColor = view.primaryColor;
-		runtime.sunDirection = native(view.tod.sunDirectionWorld);
+		primaryDirection[0] = view.primaryDirection[0];
+		primaryDirection[1] = -view.primaryDirection[1];
+		primaryDirection[2] = view.primaryDirection[2];
+		primaryColor[0] = view.primaryColor[0];
+		primaryColor[1] = view.primaryColor[1];
+		primaryColor[2] = view.primaryColor[2];
+		sunDirection[0] = view.tod.sunDirectionWorld[0];
+		sunDirection[1] = -view.tod.sunDirectionWorld[1];
+		sunDirection[2] = view.tod.sunDirectionWorld[2];
 		runtime.swapLightFactor = view.tod.swapLightFactor;
 		runtime.timeOfDayHours = view.tod.minute / 60;
 		renderer.getCurrentViewport(viewport);
-		runtime.viewport = [viewport.z, viewport.w];
-		runtime.inverseProjectionX = 1 / camera.projectionMatrix.elements[0]!;
-		current?.userData.diamondBillboardCurrentRefresh();
+		viewportSize[0] = viewport.z || 1;
+		viewportSize[1] = viewport.w || 1;
+		runtime.inverseProjectionX = 1 / (camera.projectionMatrix.elements[0] || 1);
+		refresh();
 	};
 
-	const finalize: MeshPhysicalMaterial['onBeforeRender'] = (...args) => {
-		if (current) return;
-
-		update(...args);
-		current = applyEnvironmentLighting(createDiamondBillboardCurrentMaterial(profile, sources, runtime, update));
-
-		const data = deferred.userData;
-		const name = deferred.name;
-		const visible = deferred.visible;
-		const toneMapped = deferred.toneMapped;
-		deferred.copy(current);
-		deferred.userData = { ...data, ...current.userData };
-		deferred.name = name;
-		deferred.visible = visible;
-		deferred.toneMapped = toneMapped;
-		deferred.defines = { ...current.defines };
-		current.userData = deferred.userData;
-		deferred.onBeforeCompile = current.onBeforeCompile;
-		deferred.customProgramCacheKey = current.customProgramCacheKey;
-		deferred.needsUpdate = true;
-	};
-
-	registerMaterialFinalizer(deferred, finalize);
-	deferred.onBeforeRender = (...args) => {
-		finalize(...args);
-		update(...args);
-	};
-	deferred.addEventListener('dispose', () => current?.dispose());
-	return deferred;
+	const material = applyEnvironmentLighting(createDiamondBillboardCurrentMaterial(profile, sources, runtime, update));
+	const refresh = material.userData.diamondBillboardCurrentRefresh as () => void;
+	return material;
 }

@@ -64,6 +64,7 @@ describe('legacy water program isolation', () => {
 		expect(material.depthWrite).toBe(true);
 		expect(material.forceSinglePass).toBe(true);
 		expect(shader.fragmentShader.match(/texture2D\(map,/g)).toHaveLength(1);
+		expect(shader.fragmentShader).toContain('waterRG.y = -waterRG.y;');
 		expect(shader.fragmentShader).toContain('totalEmissiveRadiance += waterFlowEmission;');
 		expect(shader.fragmentShader).not.toMatch(/waterSceneDepth|waterSceneColor|waterOpticalPath/);
 		material.dispose();
@@ -79,11 +80,8 @@ describe('legacy water program isolation', () => {
 					'default',
 					'slw',
 					'nature-pool',
-					'slw-base-wave',
 					'common-trans',
-					'x6fx',
 					'glint',
-					'small-prop',
 					'special-trans',
 					'flowing-liquid',
 				] as const

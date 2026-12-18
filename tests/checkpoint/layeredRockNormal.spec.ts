@@ -100,12 +100,37 @@ describe('rock vertex native normal inputs', () => {
 		expect(shader.fragmentShader).toContain('texture2D(layeredN2, layerNormalUV01)');
 		expect(shader.fragmentShader).toContain('layeredRNM(mainNormal, layeredRG(layerN01, rockDetailNormalIntensity, 1.0))');
 		expect(shader.fragmentShader).toContain('mix(normal0, layeredRNM(normal0, normal1), layerWeight)');
+		expect(shader.fragmentShader).toContain('mapN.y = -mapN.y;');
+		expect(shader.fragmentShader).not.toContain('mapN.y *= -vLayerWorldParity');
 		expect(shader.uniforms.rockMainNormalIntensity?.value).toBe(0.7);
 		expect(shader.uniforms.rockDetailNormalIntensity?.value).toBe(0.3);
 		expect(shader.uniforms.rockDetailNormalTiling?.value).toBe(7);
 		expect((shader.uniforms.rockDetailNormalUv?.value as { toArray(): number[] }).toArray()).toEqual([0, 1, 0, 0]);
 		material.dispose();
 		source.dispose();
+		Object.values(inputs).forEach((texture) => texture.dispose());
+	});
+
+	it('deduplicates identical source/sampler bindings across layered roles', () => {
+		const config = fixture();
+		const shared = new Texture();
+		const inputs = Object.fromEntries(Object.keys(config.textures).map((role) => [role, new Texture()])) as Record<LayeredRole, Texture>;
+		inputs.D = shared;
+		inputs.B = shared;
+		const source = new MeshStandardMaterial();
+		const material = createLayeredMaterial(config, inputs, source);
+		const shader = {
+			vertexShader: ShaderLib.standard.vertexShader,
+			fragmentShader: ShaderLib.standard.fragmentShader,
+			uniforms: {} as Record<string, { value: unknown }>,
+		};
+		material.onBeforeCompile(shader, {} as never);
+		expect(shader.fragmentShader).toContain('#define layeredB layeredD');
+		expect(shader.fragmentShader).not.toContain('uniform sampler2D layeredB;');
+		expect(material.customProgramCacheKey()).toContain('_a:B=D');
+		material.dispose();
+		source.dispose();
+		shared.dispose();
 		Object.values(inputs).forEach((texture) => texture.dispose());
 	});
 

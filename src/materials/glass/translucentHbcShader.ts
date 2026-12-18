@@ -12,8 +12,7 @@ import { nativeSpecular } from '../nativeSpecular.js';
 import type { FurnitureSurface } from '../surface/surfaceShader.js';
 import { translucentLaceNormalSigns } from './translucentLaceShader.js';
 
-/** d3474a / b669404 shared static material core. Scene lighting and OIT are
- * editor previews; Glint is intentionally absent. Palette weight is not clamped. */
+/** Translucent HBC fabric/curtain material with palette overlay and dual-normal RNM blending. */
 export function applyTranslucentHbcShader(
 	material: MeshStandardMaterial,
 	surface: FurnitureSurface,
@@ -29,7 +28,7 @@ export function applyTranslucentHbcShader(
 	material.transparent = true;
 	material.depthWrite = false;
 	material.side = DoubleSide;
-	material.forceSinglePass = true;
+	material.forceSinglePass = false;
 	material.blending = NormalBlending;
 	material.opacity = 1;
 	material.alphaTest = 0;

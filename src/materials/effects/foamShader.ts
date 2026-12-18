@@ -262,6 +262,7 @@ export function createFoamMaterial(
 	// bf801 L335/447 is lit base colour; L568/618-619 adds emission separately.
 	// Adding the lit base to Basic/unlit emission made the entire carrier a film.
 	const material = new MeshStandardMaterial({
+		alphaMap: !surface && !foam.defaultMask ? textures[3] : null,
 		transparent: surface,
 		depthWrite: !surface,
 		alphaTest: surface ? 0 : foam.cutoff,
@@ -413,7 +414,7 @@ diffuseColor.a *= clamp(foamMaskRed ${foam.mode === 'volume-emissive' ? '* mix(f
 						? 'totalEmissiveRadiance = foamSourceEmission * diffuse;'
 						: 'totalEmissiveRadiance *= foamAlbedo * diffuse;'
 				}
-#if defined(USE_COLOR) || defined(USE_COLOR_ALPHA)
+#if defined(USE_COLOR) || defined(USE_COLOR_ALPHA) || defined(USE_INSTANCING_COLOR) || defined(USE_BATCHING_COLOR)
 totalEmissiveRadiance *= vColor.rgb;
 #endif`,
 			);

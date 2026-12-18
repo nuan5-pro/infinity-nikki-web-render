@@ -3,7 +3,7 @@ import {
 	DoubleSide,
 	LinearFilter,
 	LinearMipmapLinearFilter,
-	MeshPhysicalMaterial,
+	MeshStandardMaterial,
 	MirroredRepeatWrapping,
 	NearestFilter,
 	NearestMipmapNearestFilter,
@@ -76,7 +76,7 @@ const fragment = /* glsl */ `
 ${nativeWorldFrameGLSL}
 ${characterJewelNativeMath}
 uniform vec4 amMaterial[57];
-uniform sampler2D amN,amN1,amD,amD1,amO,amO1,amT,amB,amC,amO2,amM,amT1,amD2,amS;
+ANIMAL_MASKED_SAMPLERS
 uniform float amCubeScale,amReady,amFillIntensity,amSwap,amCameraSign;
 uniform vec3 amPrimaryDirection,amPrimaryColor,amSunDirection,amSunColor,amSky,amGround;
 varying vec4 vAMUV01,vAMUV23;
@@ -85,12 +85,14 @@ varying float vAMSign,vAMInstanceSign;
 vec3 amBase,amNormal,amEmission;float amMetal,amRough,amSpec;
 vec2 amUV(vec4 w){return vAMUV01.xy*w.x+vAMUV01.zw*w.y+vAMUV23.xy*w.z+vAMUV23.zw*w.w;}
 vec3 amDecode(vec2 rg){vec2 xy=rg*2.0-1.0;return vec3(xy,sqrt(max(1.0-dot(xy,xy),0.0)));}
+#ifdef ANIMAL_MASKED_COATING
 vec3 amCube(vec3 direction){
   vec3 d=normalize(direction);
   return texture2D(amS,vec2(fract(atan(-d.x,-d.z)/6.28318530718),1.0-acos(clamp(d.y,-1.0,1.0))/3.14159265359)).rgb*amCubeScale;
 }
+#endif
 void amEvaluate(){
-  vec3 view=isOrthographic?furnitureNativeWorld(-vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2])):furnitureNativeWorld(normalize(cameraPosition-vAMWorld));
+  vec3 view=isOrthographic?furnitureNativeWorld(vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2])):furnitureNativeWorld(normalize(cameraPosition-vAMWorld));
   vec3 tangent=normalize(furnitureNativeWorld(vAMTangent)),geometric=normalize(furnitureNativeWorld(vAMNormal));
   vec3 bitangent=normalize(cross(geometric,tangent))*vAMSign;
   mat3 frame=mat3(tangent,bitangent,geometric);
@@ -103,7 +105,7 @@ void amEvaluate(){
   patternUV-=.6*amMaterial[11].x*vec2(dot(tangent,view),dot(bitangent,view));
   vec4 pattern=texture2D(amD1,patternUV),weights=clamp(pattern.a*amMaterial[12],0.0,1.0);
   nt=normalize(mix(nt,amDecode(texture2D(amN1,patternUV).rg),weights.z));
-  float face=(gl_FrontFacing?-1.0:1.0)*amCameraSign*vAMInstanceSign;
+  float face=(gl_FrontFacing?1.0:-1.0)*amCameraSign*vAMInstanceSign;
   amNormal=normalize(frame*nt)*face;
   vec3 light=characterJewelSourceLight(amPrimaryDirection,amSunDirection,amReady);
   vec3 lightColor=characterJewelSourceLight(amPrimaryColor,amSunColor,amReady);
@@ -119,9 +121,9 @@ void amEvaluate(){
   emission=mix(emission,patternColor*amMaterial[23].x,weights.w);
   vec3 reflected=reflect(-view,amNormal);
   vec3 cameraUp=furnitureNativeWorld(vec3(viewMatrix[0][1],viewMatrix[1][1],viewMatrix[2][1]));
-  vec3 right=cross(-view,cameraUp);
+  vec3 right=cross(cameraUp,-view);
   right=dot(right,right)>.00000001?normalize(right):tangent;
-  vec3 up=normalize(cross(-view,right));
+  vec3 up=normalize(cross(right,-view));
   vec3 rainbow=vec3(0.0);
   #ifdef ANIMAL_MASKED_RAINBOW
   vec2 rainbowUV=vec2(dot(reflected,right),-dot(reflected,up))*.5*amMaterial[24].y+.5;
@@ -173,11 +175,14 @@ export function createAnimalMaskedCurrentMaterial(
 	p: FurnitureAnimalMaskedCurrent,
 	sources: Partial<Record<string, Texture | null>>,
 	runtime: AnimalMaskedCurrentRuntime,
-	update: MeshPhysicalMaterial['onBeforeRender'],
-): MeshPhysicalMaterial {
+	update: MeshStandardMaterial['onBeforeRender'],
+): MeshStandardMaterial {
 	if (!readFurnitureAnimalMaskedCurrent(p)) throw new Error('[AnimalMasked] current masked source required');
 
 	const c = p.collection;
+	const primaryDir = new Vector3(0, 0, 1);
+	const primaryCol = new Vector3(1, 1, 1);
+	const sunDir = new Vector3(...c.dirLightVectorLimited);
 
 	const uniforms: Record<string, { value: unknown }> = {
 		amMaterial: { value: p.uniforms.map((r) => new Vector4().fromArray(r)) },
@@ -187,9 +192,26 @@ export function createAnimalMaskedCurrentMaterial(
 		amSunColor: { value: new Vector3().fromArray(c.resolvedSunColor) },
 		amSky: { value: new Vector3().fromArray(c.fillSkyColor) },
 		amGround: { value: new Vector3().fromArray(c.fillGroundColor) },
+		amPrimaryDirection: { value: primaryDir },
+		amPrimaryColor: { value: primaryCol },
+		amSunDirection: { value: sunDir },
+		amSwap: { value: 1 },
+		amCameraSign: { value: 1 },
 	};
 
+	const rainbow = p.uniforms[33]![0] !== 0 || p.uniforms[26]![0] !== 0;
+	const coating = p.uniforms[27]!.slice(1).some((v) => v !== 0);
+	const activeRoles = new Set([
+		'N', 'N1', 'D', 'D1', 'O', 'O1', 'T', 'O2', 'M', 'T1', 'D2',
+		...(rainbow ? ['B', 'C'] : []),
+		...(coating ? ['S'] : []),
+	]);
+
 	const clones: Texture[] = [];
+	const samplers = new Map<string, { role: string; texture: Texture }>();
+	const samplerRoles: string[] = [];
+	const samplerAliases: string[] = [];
+	const samplerAliasPairs: string[] = [];
 
 	const wrap = (v: string) => {
 		switch (v) {
@@ -207,6 +229,30 @@ export function createAnimalMaskedCurrentMaterial(
 	for (const [role, t] of Object.entries(p.textures)) {
 		const source = sources[role];
 		if (!source?.isTexture) throw new Error(`[AnimalMasked] actual ${role} input required`);
+		if (!activeRoles.has(role)) continue;
+
+		const key = JSON.stringify([
+			source.source.uuid,
+			source.type,
+			source.format,
+			source.internalFormat,
+			source.flipY,
+			source.premultiplyAlpha,
+			source.unpackAlignment,
+			source.anisotropy,
+			t.sRGB,
+			t.addressX,
+			t.addressY,
+			t.mipmaps,
+			t.nearest,
+		]);
+		const shared = samplers.get(key);
+		if (shared) {
+			uniforms[`am${role}`] = { value: shared.texture };
+			samplerAliases.push(`#define am${role} am${shared.role}`);
+			samplerAliasPairs.push(`${role}=${shared.role}`);
+			continue;
+		}
 
 		const texture = source.clone();
 		texture.colorSpace = t.sRGB ? SRGBColorSpace : NoColorSpace;
@@ -222,40 +268,32 @@ export function createAnimalMaskedCurrentMaterial(
 		texture.needsUpdate = true;
 		clones.push(texture);
 		uniforms[`am${role}`] = { value: texture };
+		samplers.set(key, { role, texture });
+		samplerRoles.push(`am${role}`);
 	}
 
+	if (samplerRoles.length > 13) {
+		clones.forEach((t) => t.dispose());
+		throw new Error(`[AnimalMasked] active fragment sampler budget exceeded: ${samplerRoles.length} > 13`);
+	}
+
+	const samplerDeclarations = `uniform sampler2D ${samplerRoles.join(',')};\n${samplerAliases.join('\n')}`;
+	const samplerLayoutKey = samplerAliasPairs.join(',');
+
 	const refresh = () => {
-		if (
-			![
-				...runtime.primaryDirection,
-				...runtime.primaryColor,
-				...runtime.sunDirection,
-				runtime.swapLightFactor,
-				runtime.cameraSign,
-			].every(Number.isFinite)
-		) throw new Error('[AnimalMasked] actual Home lighting required');
-
-		const values: Record<string, unknown> = {
-			amPrimaryDirection: new Vector3().fromArray(runtime.primaryDirection),
-			amPrimaryColor: new Vector3().fromArray(runtime.primaryColor),
-			amSunDirection: new Vector3().fromArray(runtime.sunDirection),
-			amSwap: runtime.swapLightFactor,
-			amCameraSign: runtime.cameraSign,
-		};
-
-		for (const [key, value] of Object.entries(values)) {
-			if (uniforms[key]) uniforms[key]!.value = value;
-			else uniforms[key] = { value };
-		}
+		primaryDir.fromArray(runtime.primaryDirection);
+		primaryCol.fromArray(runtime.primaryColor);
+		sunDir.fromArray(runtime.sunDirection);
+		uniforms.amSwap!.value = runtime.swapLightFactor;
+		uniforms.amCameraSign!.value = runtime.cameraSign;
 	};
 
-	const material = new MeshPhysicalMaterial({
+	const material = new MeshStandardMaterial({
 		side: DoubleSide,
+		map: (uniforms.amD?.value as Texture | undefined) ?? null,
 		transparent: false,
 		alphaTest: 0.3333,
 	});
-	const rainbow = p.uniforms[33]![0] !== 0 || p.uniforms[26]![0] !== 0;
-	const coating = p.uniforms[27]!.slice(1).some((v) => v !== 0);
 	material.defines = {
 		...(rainbow ? { ANIMAL_MASKED_RAINBOW: '' } : {}),
 		...(coating ? { ANIMAL_MASKED_COATING: '' } : {}),
@@ -288,7 +326,7 @@ vAMWorld=(amWorld*vec4(transformed,1.0)).xyz;vAMTangent=amBasis*animalMaskedNati
 vAMSign=-animalMaskedNativeTangent.w*sign(determinant(mat3(amWorld)));vAMUV01=vec4(uv,animalMaskedUV1);vAMUV23=animalMaskedUV23;`,
 			);
 		shader.fragmentShader = shader.fragmentShader
-			.replace('#include <common>', `#include <common>\n${fragment}`)
+			.replace('#include <common>', `#include <common>\n${fragment.replace('ANIMAL_MASKED_SAMPLERS', samplerDeclarations)}`)
 			.replace('#include <map_fragment>', 'amEvaluate();diffuseColor=vec4(amBase,1.0);')
 			.replace(
 				'#include <normal_fragment_maps>',
@@ -296,13 +334,19 @@ vAMSign=-animalMaskedNativeTangent.w*sign(determinant(mat3(amWorld)));vAMUV01=ve
 			)
 			.replace('#include <roughnessmap_fragment>', 'float roughnessFactor=max(amRough,.0525);')
 			.replace('#include <metalnessmap_fragment>', 'float metalnessFactor=amMetal;')
-			.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance=amEmission;')
+			.replace(
+				'#include <emissivemap_fragment>',
+				`totalEmissiveRadiance=amEmission;
+#if defined(USE_COLOR) || defined(USE_COLOR_ALPHA) || defined(USE_INSTANCING_COLOR) || defined(USE_BATCHING_COLOR)
+totalEmissiveRadiance*=vColor.rgb;
+#endif`,
+			)
 			.replace(
 				'#include <lights_physical_fragment>',
 				nativeSpecular('amSpec'),
 			);
 	};
-	material.customProgramCacheKey = () => `animal-masked-current:static-glow-source-v1:${rainbow}:${coating}`;
+	material.customProgramCacheKey = () => `animal-masked-current:static-glow-source-v1:${rainbow}:${coating}:${samplerLayoutKey}`;
 	material.addEventListener('dispose', () => clones.forEach((t) => t.dispose()));
 	return material;
 }

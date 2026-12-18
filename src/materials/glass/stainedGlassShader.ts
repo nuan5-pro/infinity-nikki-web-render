@@ -1,4 +1,4 @@
-import { type MeshPhysicalMaterial, type Texture } from 'three';
+import { type MeshStandardMaterial, type Texture } from 'three';
 import {
 	createStaticGlassMaterial, readStaticGlass,
 	type FurnitureStaticGlass, type StaticGlassRuntime,
@@ -71,7 +71,7 @@ void sgEvaluate() {
 }
 `;
 
-export function createStainedGlassStaticMaterial(p: FurnitureStaticGlass, textures: Partial<Record<string, Texture | null>>, runtime?: StaticGlassRuntime): MeshPhysicalMaterial {
+export function createStainedGlassStaticMaterial(p: FurnitureStaticGlass, textures: Partial<Record<string, Texture | null>>, runtime?: StaticGlassRuntime): MeshStandardMaterial {
 	if (!readFurnitureStainedGlassStatic(p)) throw new Error('[StainedGlassStatic] captured native profile required');
 	return createStaticGlassMaterial(p, textures, core, runtime);
 }

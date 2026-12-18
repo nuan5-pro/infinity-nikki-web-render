@@ -10,6 +10,7 @@ import {
 	RepeatWrapping,
 	SRGBColorSpace,
 	Vector4,
+	type BufferGeometry,
 	type Texture,
 } from 'three';
 
@@ -73,13 +74,6 @@ export function readFurnitureInkPreview(value: unknown): FurnitureInkPreview | n
 		) return null;
 	}
 
-	if (
-		p.parameters[19]!.some((v) => v !== 0) ||
-		p.parameters[45]![0] !== 0 ||
-		p.parameters[54]![0] !== 0 ||
-		p.parameters[2]![3] !== 0
-	) return null;
-
 	for (const index of [8, 12, 20, 32, 33]) {
 		if (p.parameters[index]!.some((weight, uv) => weight !== 0 && !p.requiredUv.includes(uv))) return null;
 	}
@@ -131,7 +125,6 @@ layer=mix(layer,inkP[27].rgb,layer3);
 base=mix(base,layer,max(max(layer1,layer2),layer3)*masks.g);
 vec3 view=isOrthographic?vec3(0,0,1):normalize(-vInkPosition);
 vec2 normalRG=texture2D(inkN,vInkUV0).rg*2.0-1.0;
-normalRG.y=-normalRG.y;
 vec3 tangentN=vec3(normalRG,sqrt(max(1.0-dot(normalRG,normalRG),0.0)));
 vec3 normal=normalize(inkFrame(normalize(vInkNormal))*tangentN);
 float edge=max(abs(1.0-max(dot(normal,view),0.0)),.0001);
@@ -188,10 +181,13 @@ export function createInkPreviewMaterial(config: FurnitureInkPreview, textures: 
 	const material = new MeshBasicMaterial({ side: DoubleSide });
 	material.userData.inkPreview = config;
 	material.addEventListener('dispose', () => Object.values(bound).forEach((texture) => texture.dispose()));
+	const validatedGeometries = new WeakSet<BufferGeometry>();
 	material.onBeforeRender = (_renderer, _scene, _camera, geometry) => {
+		if (validatedGeometries.has(geometry)) return;
 		for (const uv of config.requiredUv) {
 			if (!geometry.getAttribute(uv === 0 ? 'uv' : `uv${uv}`)) throw new Error(`InkPreview missing source UV${uv}`);
 		}
+		validatedGeometries.add(geometry);
 	};
 	material.onBeforeCompile = (shader) => {
 		shader.uniforms.inkP = { value: config.parameters.map((v) => new Vector4(...v)) };

@@ -44,14 +44,15 @@ ${nativeWorldFrameGLSL}`,
 			.replace(
 				'#include <worldpos_vertex>',
 				`#include <worldpos_vertex>
-vec4 triPosition = vec4(transformed,1.0);
-vec3 triNormal = objectNormal;
+mat4 triModel = modelMatrix;
 #ifdef USE_INSTANCING
-triPosition = instanceMatrix*triPosition;
-triNormal = furnitureUnscaledBasis(instanceMatrix)*triNormal;
+triModel = triModel * instanceMatrix;
 #endif
-triPosition = modelMatrix*triPosition;
-triNormal = furnitureUnscaledBasis(modelMatrix)*triNormal;
+#ifdef USE_BATCHING
+triModel = triModel * batchingMatrix;
+#endif
+vec4 triPosition = triModel * vec4(transformed, 1.0);
+vec3 triNormal = normalize(transpose(inverse(mat3(triModel))) * objectNormal);
 // Prepared geometry and instance matrices are already Z-up centimetres.
 // Only the scene's Y reflection separates editor world from native world.
 vTriWorld = furnitureNativeWorld(triPosition.xyz);
@@ -73,6 +74,7 @@ vec3 triWeights, triPosition;
 vec4 triOrm;
 vec3 triDecode(vec2 rg) {
  vec2 xy = rg*2.0-1.0;
+ xy.y = -xy.y;
  return vec3(xy,sqrt(max(1.0-dot(xy,xy),0.0)));
 }`,
 			)
