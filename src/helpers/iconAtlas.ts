@@ -1,27 +1,65 @@
-import { Data3DTexture, RGBAFormat, LinearFilter, ClampToEdgeWrapping } from 'three';
+import { DataArrayTexture, RGBAFormat, LinearFilter, ClampToEdgeWrapping } from 'three';
 
-/** Store resized icons and placeholder layers in a growable 3D texture. */
-export function createIconAtlas(loadIcon: (id: number) => Promise<HTMLImageElement | null>) {
+/** Store resized icons and placeholder layers in a growable 2D texture array. */
+export function createIconAtlas(
+	loadIcon: (id: number) => Promise<HTMLImageElement | null>,
+	maxLayers = 2048,
+) {
 	const ICON_SIZE = 256;
 	const INITIAL_CAPACITY = 32;
 	const BLOCK_SIZE = 32;
-	const MAX_CAPACITY = 2048;
+	const MAX_CAPACITY = Math.max(2, Math.floor(Number.isFinite(maxLayers) ? maxLayers : 2048));
 
-	let textureArray: Data3DTexture | null = null;
+	let textureArray: DataArrayTexture | null = null;
 	const textureIndexMap = new Map<number, number>();
-	let nextIndex = 0;
+	const pendingLoads = new Map<number, Promise<boolean>>();
+	// Reserve layer 0 strictly for the '?' placeholder.
+	let nextIndex = 1;
+	let generation = 0;
 	let textureData: Uint8Array | null = null;
 	let currentCapacity = 0;
+	let textureUploaded = false;
+
+	let scratchCtx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null = null;
+
+	function getScratchContext() {
+		if (scratchCtx) return scratchCtx;
+
+		if (typeof OffscreenCanvas !== 'undefined') {
+			scratchCtx = new OffscreenCanvas(ICON_SIZE, ICON_SIZE).getContext('2d', { willReadFrequently: true });
+		} else if (typeof document !== 'undefined') {
+			const canvas = document.createElement('canvas');
+			canvas.width = ICON_SIZE;
+			canvas.height = ICON_SIZE;
+			scratchCtx = canvas.getContext('2d', { willReadFrequently: true });
+		}
+
+		return scratchCtx;
+	}
+
+	function createArrayTexture(data: Uint8Array, capacity: number): DataArrayTexture {
+		const texture = new DataArrayTexture(data, ICON_SIZE, ICON_SIZE, capacity);
+		texture.format = RGBAFormat;
+		texture.minFilter = LinearFilter;
+		texture.magFilter = LinearFilter;
+		texture.wrapS = ClampToEdgeWrapping;
+		texture.wrapT = ClampToEdgeWrapping;
+		texture.generateMipmaps = false;
+		texture.flipY = false;
+		texture.needsUpdate = true;
+		textureUploaded = false;
+		texture.onUpdate = () => {
+			textureUploaded = true;
+		};
+		return texture;
+	}
 
 	/** Keep pending and failed icon layers visible. */
 	function getPlaceholderPixelData(): Uint8ClampedArray {
-		const canvas = document.createElement('canvas');
-		canvas.width = ICON_SIZE;
-		canvas.height = ICON_SIZE;
-
-		const ctx = canvas.getContext('2d');
+		const ctx = getScratchContext();
 
 		if (ctx) {
+			ctx.clearRect(0, 0, ICON_SIZE, ICON_SIZE);
 			const gradient = ctx.createLinearGradient(0, 0, ICON_SIZE, ICON_SIZE);
 			gradient.addColorStop(0, '#94a3b8'); // slate-400
 			gradient.addColorStop(1, '#64748b'); // slate-500
@@ -68,7 +106,7 @@ export function createIconAtlas(loadIcon: (id: number) => Promise<HTMLImageEleme
 		return cachedPlaceholderData;
 	}
 
-	function initTextureArray(capacity: number = INITIAL_CAPACITY): Data3DTexture {
+	function initTextureArray(capacity: number = INITIAL_CAPACITY): DataArrayTexture {
 		if (textureArray && currentCapacity >= capacity) return textureArray;
 
 		if (textureArray) {
@@ -90,14 +128,7 @@ export function createIconAtlas(loadIcon: (id: number) => Promise<HTMLImageEleme
 			textureData.set(placeholderData, i * layerSize);
 		}
 
-		textureArray = new Data3DTexture(textureData, ICON_SIZE, ICON_SIZE, currentCapacity);
-		textureArray.format = RGBAFormat;
-		textureArray.minFilter = LinearFilter;
-		textureArray.magFilter = LinearFilter;
-		textureArray.wrapS = ClampToEdgeWrapping;
-		textureArray.wrapT = ClampToEdgeWrapping;
-		textureArray.wrapR = ClampToEdgeWrapping;
-		textureArray.needsUpdate = true;
+		textureArray = createArrayTexture(textureData, currentCapacity);
 
 		const memoryMB = (size / (1024 * 1024)).toFixed(2);
 		console.log(`[IconManager] Texture ready: ${ICON_SIZE}x${ICON_SIZE}x${currentCapacity}, ${memoryMB} MiB`);
@@ -142,15 +173,7 @@ export function createIconAtlas(loadIcon: (id: number) => Promise<HTMLImageEleme
 		}
 
 		textureArray.dispose();
-
-		textureArray = new Data3DTexture(textureData, ICON_SIZE, ICON_SIZE, targetCapacity);
-		textureArray.format = RGBAFormat;
-		textureArray.minFilter = LinearFilter;
-		textureArray.magFilter = LinearFilter;
-		textureArray.wrapS = ClampToEdgeWrapping;
-		textureArray.wrapT = ClampToEdgeWrapping;
-		textureArray.wrapR = ClampToEdgeWrapping;
-		textureArray.needsUpdate = true;
+		textureArray = createArrayTexture(textureData, targetCapacity);
 
 		currentCapacity = targetCapacity;
 
@@ -174,55 +197,62 @@ export function createIconAtlas(loadIcon: (id: number) => Promise<HTMLImageEleme
 
 		if (textureIndexMap.has(itemId)) return true;
 
-		if (nextIndex >= currentCapacity) {
-			const success = ensureCapacity(nextIndex + 1);
-			if (!success) {
-				console.warn(`[IconManager] Icon ${itemId} exceeds capacity ${MAX_CAPACITY}`);
+		const existing = pendingLoads.get(itemId);
+		if (existing) return existing;
+
+		const runGeneration = generation;
+		const task = (async () => {
+			try {
+				const icon = await loadIcon(itemId);
+
+				if (runGeneration !== generation || !textureData || !textureArray) return false;
+
+				if (!icon || !icon.complete) {
+					console.warn(`[IconManager] Icon ${itemId} keeps its placeholder`);
+					return false;
+				}
+
+				const ctx = getScratchContext();
+
+				if (!ctx) {
+					console.error('[IconManager] Canvas context required');
+					return false;
+				}
+
+				if (textureIndexMap.has(itemId)) return true;
+
+				if (nextIndex >= currentCapacity && !ensureCapacity(nextIndex + 1)) {
+					console.warn(`[IconManager] Icon ${itemId} exceeds capacity ${MAX_CAPACITY}`);
+					return false;
+				}
+
+				const targetIndex = nextIndex++;
+				ctx.clearRect(0, 0, ICON_SIZE, ICON_SIZE);
+				ctx.drawImage(icon, 0, 0, ICON_SIZE, ICON_SIZE);
+
+				const imageData = ctx.getImageData(0, 0, ICON_SIZE, ICON_SIZE);
+				const pixels = imageData.data;
+
+				const layerOffset = targetIndex * ICON_SIZE * ICON_SIZE * 4;
+
+				textureData.set(pixels, layerOffset);
+				textureIndexMap.set(itemId, targetIndex);
+
+				// Once GPU storage exists, upload only this slice instead of the whole array.
+				if (textureUploaded) textureArray.addLayerUpdate(targetIndex);
+				textureArray.needsUpdate = true;
+				return true;
+			} catch (error) {
+				console.error(`[IconManager] Icon ${itemId} failed`, error);
 				return false;
 			}
-		}
+		})();
+		const loadPromise: Promise<boolean> = task.finally(() => {
+			if (pendingLoads.get(itemId) === loadPromise) pendingLoads.delete(itemId);
+		});
 
-		const targetIndex = nextIndex;
-		// Reserve the slot before loading so concurrent requests keep distinct layers.
-		textureIndexMap.set(itemId, targetIndex);
-		nextIndex++;
-
-		try {
-			const icon = await loadIcon(itemId);
-
-			if (!textureData || !textureArray) return false;
-
-			if (!icon || !icon.complete) {
-				console.warn(`[IconManager] Icon ${itemId} keeps its placeholder`);
-				return false;
-			}
-
-			const canvas = document.createElement('canvas');
-			canvas.width = ICON_SIZE;
-			canvas.height = ICON_SIZE;
-
-			const ctx = canvas.getContext('2d');
-
-			if (!ctx) {
-				console.error('[IconManager] Canvas context required');
-				return false;
-			}
-
-			ctx.drawImage(icon, 0, 0, ICON_SIZE, ICON_SIZE);
-
-			const imageData = ctx.getImageData(0, 0, ICON_SIZE, ICON_SIZE);
-			const pixels = imageData.data;
-
-			const layerOffset = targetIndex * ICON_SIZE * ICON_SIZE * 4;
-
-			textureData.set(pixels, layerOffset);
-
-			textureArray.needsUpdate = true;
-			return true;
-		} catch (error) {
-			console.error(`[IconManager] Icon ${itemId} failed`, error);
-			return false;
-		}
+		pendingLoads.set(itemId, loadPromise);
+		return loadPromise;
 	}
 
 	function getUnloadedIcons(itemIds: number[]): number[] {
@@ -241,8 +271,8 @@ export function createIconAtlas(loadIcon: (id: number) => Promise<HTMLImageEleme
 			return;
 		}
 
-		// Reserve all pending layers in one capacity change.
-		const requiredCapacity = textureIndexMap.size + unloadedIds.length;
+		// Reserve all pending layers in one capacity change (layer 0 is the placeholder).
+		const requiredCapacity = nextIndex + unloadedIds.length;
 		if (!ensureCapacity(requiredCapacity)) {
 			console.warn('[IconManager] Pending icons exceed atlas capacity');
 		}
@@ -278,7 +308,7 @@ export function createIconAtlas(loadIcon: (id: number) => Promise<HTMLImageEleme
 		return textureIndexMap.get(itemId) ?? 0;
 	}
 
-	function getTextureArray(): Data3DTexture | null {
+	function getTextureArray(): DataArrayTexture | null {
 		return textureArray;
 	}
 
@@ -309,10 +339,18 @@ export function createIconAtlas(loadIcon: (id: number) => Promise<HTMLImageEleme
 			textureArray = null;
 		}
 
+		generation++;
+		pendingLoads.clear();
 		textureData = null;
 		textureIndexMap.clear();
 		cachedPlaceholderData = null;
-		nextIndex = 0;
+		if (scratchCtx) {
+			scratchCtx.canvas.width = scratchCtx.canvas.height = 1;
+			scratchCtx = null;
+		}
+		currentCapacity = 0;
+		textureUploaded = false;
+		nextIndex = 1;
 		console.log('[IconManager] Atlas disposed');
 	}
 

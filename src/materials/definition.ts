@@ -5,7 +5,6 @@ import {
 	LinearMipmapLinearFilter,
 	LinearMipmapNearestFilter,
 	MeshBasicMaterial,
-	MeshPhysicalMaterial,
 	MeshStandardMaterial,
 	MirroredRepeatWrapping,
 	ClampToEdgeWrapping,
@@ -36,39 +35,13 @@ export async function createSourceMaterial(
 	const supported = [
 		'KHR_materials_unlit',
 		'KHR_materials_emissive_strength',
-		'KHR_materials_clearcoat',
-		'KHR_materials_transmission',
-		'KHR_materials_ior',
-		'KHR_materials_volume',
-		'KHR_materials_specular',
-		'KHR_materials_sheen',
-		'KHR_materials_iridescence',
-		'KHR_materials_anisotropy',
-		'KHR_materials_dispersion',
 	];
 
 	for (const key of Object.keys(extensions))
 		if (!supported.includes(key)) throw new Error(`[Furniture] Unsupported material extension ${key}`);
 
 	const unlit = !!extensions.KHR_materials_unlit;
-	const physical = Object.keys(extensions).some((key) =>
-		[
-			'KHR_materials_clearcoat',
-			'KHR_materials_transmission',
-			'KHR_materials_ior',
-			'KHR_materials_volume',
-			'KHR_materials_specular',
-			'KHR_materials_sheen',
-			'KHR_materials_iridescence',
-			'KHR_materials_anisotropy',
-			'KHR_materials_dispersion',
-		].includes(key),
-	);
-	const material = unlit
-		? new MeshBasicMaterial()
-		: physical
-			? new MeshPhysicalMaterial()
-			: new MeshStandardMaterial();
+	const material = unlit ? new MeshBasicMaterial() : new MeshStandardMaterial();
 	material.name = definition.name ?? '';
 	material.userData = structuredClone(definition.extras ?? {});
 	material.side = definition.doubleSided ? DoubleSide : FrontSide;
@@ -185,57 +158,6 @@ export async function createSourceMaterial(
 				(extensions.KHR_materials_emissive_strength as { emissiveStrength?: number } | undefined)
 					?.emissiveStrength ?? 1;
 		} else material.map = await texture(pbr.baseColorTexture, true);
-
-		if (material instanceof MeshPhysicalMaterial) {
-			const extension = (key: string) => extensions[key] as Record<string, any> | undefined;
-			const clearcoat = extension('KHR_materials_clearcoat');
-			material.clearcoat = clearcoat?.clearcoatFactor ?? 0;
-			material.clearcoatRoughness = clearcoat?.clearcoatRoughnessFactor ?? 0;
-			material.clearcoatMap = await texture(clearcoat?.clearcoatTexture, false);
-			material.clearcoatRoughnessMap = await texture(clearcoat?.clearcoatRoughnessTexture, false);
-			material.clearcoatNormalMap = await texture(clearcoat?.clearcoatNormalTexture, false);
-			material.clearcoatNormalScale.setScalar(clearcoat?.clearcoatNormalTexture?.scale ?? 1);
-
-			const transmission = extension('KHR_materials_transmission');
-			material.transmission = transmission?.transmissionFactor ?? 0;
-			material.transmissionMap = await texture(transmission?.transmissionTexture, false);
-			material.ior = extension('KHR_materials_ior')?.ior ?? 1.5;
-
-			const volume = extension('KHR_materials_volume');
-			material.thickness = volume?.thicknessFactor ?? 0;
-			material.thicknessMap = await texture(volume?.thicknessTexture, false);
-			material.attenuationDistance = volume?.attenuationDistance ?? Infinity;
-			material.attenuationColor.fromArray(volume?.attenuationColor ?? [1, 1, 1]);
-
-			const specular = extension('KHR_materials_specular');
-			material.specularIntensity = specular?.specularFactor ?? 1;
-			material.specularIntensityMap = await texture(specular?.specularTexture, false);
-			material.specularColor.fromArray(specular?.specularColorFactor ?? [1, 1, 1]);
-			material.specularColorMap = await texture(specular?.specularColorTexture, true);
-
-			const sheen = extension('KHR_materials_sheen');
-			material.sheen = sheen ? 1 : 0;
-			material.sheenColor.fromArray(sheen?.sheenColorFactor ?? [0, 0, 0]);
-			material.sheenRoughness = sheen?.sheenRoughnessFactor ?? 0;
-			material.sheenColorMap = await texture(sheen?.sheenColorTexture, true);
-			material.sheenRoughnessMap = await texture(sheen?.sheenRoughnessTexture, false);
-
-			const iridescence = extension('KHR_materials_iridescence');
-			material.iridescence = iridescence?.iridescenceFactor ?? 0;
-			material.iridescenceIOR = iridescence?.iridescenceIor ?? 1.3;
-			material.iridescenceThicknessRange = [
-				iridescence?.iridescenceThicknessMinimum ?? 100,
-				iridescence?.iridescenceThicknessMaximum ?? 400,
-			];
-			material.iridescenceMap = await texture(iridescence?.iridescenceTexture, false);
-			material.iridescenceThicknessMap = await texture(iridescence?.iridescenceThicknessTexture, false);
-
-			const anisotropy = extension('KHR_materials_anisotropy');
-			material.anisotropy = anisotropy?.anisotropyStrength ?? 0;
-			material.anisotropyRotation = anisotropy?.anisotropyRotation ?? 0;
-			material.anisotropyMap = await texture(anisotropy?.anisotropyTexture, false);
-			material.dispersion = extension('KHR_materials_dispersion')?.dispersion ?? 0;
-		}
 
 		material.addEventListener('dispose', () => {
 			for (const texture of owned) texture.dispose();

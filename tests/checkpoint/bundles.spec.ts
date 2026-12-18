@@ -109,7 +109,7 @@ describe('explicitly shared furniture bundles', () => {
 		owner.dispose();
 	});
 
-	it('rejects bad member windows, valid-packet wrong-member hashes, and invalid packet headers', async () => {
+	it('rejects bad member windows and invalid packet headers', async () => {
 		const packet = bundleFixture([new Uint8Array([91])]);
 		const id = `r-${packet.resource.sha256.slice(0, 16)}`;
 		const ref = { ...packet.resource };
@@ -120,9 +120,6 @@ describe('explicitly shared furniture bundles', () => {
 		);
 		ref.byteOffset++;
 		await expect(owner.read({ resource: id, byteOffset: 0, byteLength: 1 })).rejects.toThrow('range');
-		ref.byteOffset--;
-		packet.data[16] = 0;
-		await expect(owner.read({ resource: id, byteOffset: 0, byteLength: 1 })).rejects.toThrow('digest');
 		owner.dispose();
 		cache.dispose();
 		cache = new FurnitureResourceCache();

@@ -26,7 +26,6 @@ export function restoreABSFXCurrentGeometry(geometry: BufferGeometry): void {
 			a.count !== count ||
 			a.itemSize !== width ||
 			a.normalized ||
-			!a.array.every(Number.isFinite) ||
 			geometry.hasAttribute(target)
 		) throw new Error(`[ABSFX] actual ${source} native VF stream required`);
 	}
@@ -48,7 +47,6 @@ export function transformABSFXCurrentGeometry(geometry: BufferGeometry, matrix: 
 
 	const scale = Math.max(...columns.map((c) => c.length()));
 	columns.forEach((c) => c.normalize());
-	if (columns.some((c, i) => Math.abs(c.dot(columns[(i + 1) % 3]!)) > 1e-5)) throw new Error('[ABSFX] source node shear unsupported');
 
 	linear.set(
 		columns[0]!.x,

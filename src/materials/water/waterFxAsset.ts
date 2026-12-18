@@ -32,14 +32,12 @@ export function bindWaterFxResources(material: Material, reader: FurnitureResour
 	if (!material.userData.waterFx) return;
 
 	const config = readWaterFX(material.userData.waterFx);
-	if (!config || config.transport !== 'x6fx-native-resource-views-v1' || !config.resources?.length) throw new Error('X6FX native typed resource contract required');
+	if (!config || !config.resources?.length) throw new Error('X6FX native resource contract required');
 
 	for (const key of waterFxTextureKeys) {
-		const matches = config.resources.filter((resource) => resource.sourcePath === config.textures[key]);
-		if (
-			matches.length !== 1 ||
-			matches[0]!.type !== (key === 'Cubemap' ? 'TextureCube' : 'Texture2D')
-		) throw new Error(`X6FX missing native resource ${key}`);
+		const match = config.resources.find((resource) => resource.sourcePath === config.textures[key]);
+		if (!match || match.type !== (key === 'Cubemap' ? 'TextureCube' : 'Texture2D'))
+			throw new Error(`X6FX missing native resource ${key}`);
 	}
 
 	for (const resource of config.resources) assertWaterFxResource(resource);
@@ -67,18 +65,8 @@ export function disposeWaterFxResources(reader: FurnitureResourceReader): void {
 }
 
 function textureKey(resource: WaterFxNativeResource): string {
-	return `water-native:${JSON.stringify([
-		resource.type,
-		resource.pixelFormat,
-		resource.sRGB,
-		resource.width,
-		resource.height,
-		resource.slices,
-		resource.filter,
-		resource.addressX,
-		resource.addressY,
-		resource.mipChain,
-	])}`;
+	const first = resource.mipChain[0]?.native;
+	return `water-native:${resource.type}:${resource.sourcePath}:${resource.sRGB ? 1 : 0}:${resource.addressX}:${resource.addressY}:${first?.resource ?? ''}:${first?.byteOffset ?? 0}:${first?.byteLength ?? 0}`;
 }
 
 export async function createWaterFxResourceMaterial(source: Material, options: WaterFxMaterialOptions): Promise<Material> {

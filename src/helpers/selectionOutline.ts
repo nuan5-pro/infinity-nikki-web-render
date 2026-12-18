@@ -6,7 +6,7 @@ import {
 	ShaderMaterial,
 	Mesh,
 	Color,
-	LinearFilter,
+	NearestFilter,
 	InstancedMesh,
 	DoubleSide,
 	DynamicDrawUsage,
@@ -29,11 +29,16 @@ const HOVER_COLOR = new Color(0xf59e0b);
 /** Render constant-pixel outlines from an offscreen selection mask. */
 export function createSelectionOutline() {
 	const scratchColor = new Color();
-	// Size the offscreen target to the drawing buffer during rendering.
-	const maskRT = new WebGLRenderTarget(1, 1, {
-		minFilter: LinearFilter,
-		magFilter: LinearFilter,
-	});
+	const clearColorScratch = new Color();
+	const rtOptions = {
+		minFilter: NearestFilter,
+		magFilter: NearestFilter,
+		depthBuffer: false,
+		stencilBuffer: false,
+	};
+	// Size offscreen targets to the drawing buffer during rendering.
+	const maskRT = new WebGLRenderTarget(1, 1, rtOptions);
+	const horizRT = new WebGLRenderTarget(1, 1, rtOptions);
 
 	const maskScene = new Scene();
 
@@ -76,124 +81,171 @@ export function createSelectionOutline() {
 		blendDst: OneFactor,
 	});
 
+	const horizScene = new Scene();
 	const overlayScene = new Scene();
 	const overlayCamera = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
 	// Cache mask visibility across frames.
 	let hasMaskContent = false;
 
-	const outlineShader = new ShaderMaterial({
-		uniforms: {
-			uMask: { value: maskRT.texture },
-			uResolution: { value: [1, 1] },
-			uSelectedColor: { value: SELECTED_COLOR },
-			uHoverColor: { value: HOVER_COLOR },
-			uOutlineWidth: { value: 5.0 },
-			uCoreWidth: { value: 2.5 },
-		},
-		vertexShader: `
+	const resolution = [1, 1];
+	const outlineWidthUniform = { value: 5.0 };
+
+	const quadVertexShader = `
       varying vec2 vUv;
       void main() {
         vUv = uv;
         gl_Position = vec4(position.xy, 0.0, 1.0);
       }
-    `,
+    `;
+
+	// Pass 1: exact 1D horizontal distance to nearest selected (R) and hovered (G) pixel.
+	const horizShader = new ShaderMaterial({
+		uniforms: {
+			uMask: { value: maskRT.texture },
+			uResolution: { value: resolution },
+			uOutlineWidth: outlineWidthUniform,
+		},
+		vertexShader: quadVertexShader,
 		fragmentShader: `
       precision highp float;
-      
+
       uniform sampler2D uMask;
+      uniform vec2 uResolution;
+      uniform float uOutlineWidth;
+
+      varying vec2 vUv;
+
+      void main() {
+        float texelX = 1.0 / uResolution.x;
+        vec2 center = texture2D(uMask, vUv).rg;
+        float minDxSel = center.r > 0.5 ? 0.0 : 255.0;
+        float minDxHov = center.g > 0.5 ? 0.0 : 255.0;
+        int maxW = int(ceil(uOutlineWidth));
+
+        for (int dx = 1; dx <= maxW; dx++) {
+          float fdx = float(dx);
+          if (minDxSel <= fdx && minDxHov <= fdx) break;
+
+          float offset = fdx * texelX;
+          vec2 left = texture2D(uMask, vUv - vec2(offset, 0.0)).rg;
+          vec2 right = texture2D(uMask, vUv + vec2(offset, 0.0)).rg;
+
+          if (minDxSel > fdx && (left.r > 0.5 || right.r > 0.5)) minDxSel = fdx;
+          if (minDxHov > fdx && (left.g > 0.5 || right.g > 0.5)) minDxHov = fdx;
+        }
+
+        gl_FragColor = vec4(
+          minDxSel / 255.0,
+          minDxHov / 255.0,
+          center.r > 0.5 ? 1.0 : 0.0,
+          center.g > 0.5 ? 1.0 : 0.0
+        );
+      }
+    `,
+		transparent: false,
+		depthTest: false,
+		depthWrite: false,
+	});
+
+	// Pass 2: combine vertical offset with exact horizontal distance for true Euclidean outline.
+	const outlineShader = new ShaderMaterial({
+		uniforms: {
+			uHoriz: { value: horizRT.texture },
+			uResolution: { value: resolution },
+			uSelectedColor: { value: SELECTED_COLOR },
+			uHoverColor: { value: HOVER_COLOR },
+			uOutlineWidth: outlineWidthUniform,
+			uCoreWidth: { value: 2.5 },
+		},
+		vertexShader: quadVertexShader,
+		fragmentShader: `
+      precision highp float;
+
+      uniform sampler2D uHoriz;
       uniform vec2 uResolution;
       uniform vec3 uSelectedColor;
       uniform vec3 uHoverColor;
       uniform float uOutlineWidth;
       uniform float uCoreWidth;
-      
+
       varying vec2 vUv;
-      
+
       void main() {
-        vec2 texel = 1.0 / uResolution;
-        
-        // Read the selected and hovered center state.
-        vec2 centerMask = texture2D(uMask, vUv).rg;
-        bool isInSelected = centerMask.r > 0.5;
-        bool isInHovered = centerMask.g > 0.5;
-        
+        float texelY = 1.0 / uResolution.y;
+
+        // Read center mask flags from B (selected) and A (hovered).
+        vec4 center = texture2D(uHoriz, vUv);
+        bool isInSelected = center.b > 0.5;
+        bool isInHovered = center.a > 0.5;
+
         // Hover uses an exterior outline.
         if (isInHovered) {
           discard;
         }
-        
+
         float selectedDist = 1000.0;
         float hoverDist = 1000.0;
         bool hasSelected = false;
         bool hasHover = false;
-        
+
         int maxW = int(ceil(uOutlineWidth));
-        
-        for (int x = -maxW; x <= maxW; x++) {
-          for (int y = -maxW; y <= maxW; y++) {
-            if (x == 0 && y == 0) continue;
-            
-            vec2 offset = vec2(float(x), float(y)) * texel;
-            vec2 val = texture2D(uMask, vUv + offset).rg;
-            float dist = length(vec2(float(x), float(y)));
-            
-            // Hover edges remain visible inside selected objects.
-            if (val.g > 0.5 && dist <= uOutlineWidth && dist < hoverDist) {
+        for (int dy = -maxW; dy <= maxW; dy++) {
+          vec2 hDist = dy == 0
+            ? center.rg * 255.0
+            : texture2D(uHoriz, vUv + vec2(0.0, float(dy)) * texelY).rg * 255.0;
+          float fdy = float(dy);
+
+          // Hover edges remain visible inside selected objects.
+          if (hDist.g < 254.5) {
+            float dist = length(vec2(hDist.g, fdy));
+            if (dist <= uOutlineWidth && dist < hoverDist) {
               hoverDist = dist;
               hasHover = true;
             }
-            
-            // Selection uses an exterior outline.
-            if (!isInSelected) {
-              if (val.r > 0.5 && dist <= uOutlineWidth && dist < selectedDist) {
-                selectedDist = dist;
-                hasSelected = true;
-              }
+          }
+
+          // Selection uses an exterior outline.
+          if (!isInSelected && hDist.r < 254.5) {
+            float dist = length(vec2(hDist.r, fdy));
+            if (dist <= uOutlineWidth && dist < selectedDist) {
+              selectedDist = dist;
+              hasSelected = true;
             }
           }
         }
-        
+
         // Keep interior pixels only for overlapping hover edges.
         if (isInSelected && !hasHover) {
           discard;
         }
-        
+
         if (!hasSelected && !hasHover) {
           discard;
         }
-        
+
         vec3 finalColor = vec3(0.0);
         float finalAlpha = 0.0;
-        
+        float range = max(uOutlineWidth - uCoreWidth, 0.0001);
+
         // Selection forms the base outline.
         if (hasSelected) {
-          float selectedAlpha;
-          if (selectedDist <= uCoreWidth) {
-            selectedAlpha = 1.0;
-          } else {
-            float range = uOutlineWidth - uCoreWidth;
-            float d = selectedDist - uCoreWidth;
-            selectedAlpha = pow(clamp(1.0 - d / range, 0.0, 1.0), 2.0);
-          }
+          float selectedAlpha = selectedDist <= uCoreWidth
+            ? 1.0
+            : pow(clamp(1.0 - (selectedDist - uCoreWidth) / range, 0.0, 1.0), 2.0);
           finalColor = uSelectedColor;
           finalAlpha = selectedAlpha;
         }
-        
+
         // Hover takes color priority over selection.
         if (hasHover) {
-          float hoverAlpha;
-          if (hoverDist <= uCoreWidth) {
-            hoverAlpha = 1.0;
-          } else {
-            float range = uOutlineWidth - uCoreWidth;
-            float d = hoverDist - uCoreWidth;
-            hoverAlpha = pow(clamp(1.0 - d / range, 0.0, 1.0), 2.0);
-          }
+          float hoverAlpha = hoverDist <= uCoreWidth
+            ? 1.0
+            : pow(clamp(1.0 - (hoverDist - uCoreWidth) / range, 0.0, 1.0), 2.0);
           finalColor = uHoverColor;
           finalAlpha = max(finalAlpha, hoverAlpha);
         }
-        
+
         gl_FragColor = vec4(finalColor, finalAlpha);
       }
     `,
@@ -202,7 +254,10 @@ export function createSelectionOutline() {
 		depthWrite: false,
 	});
 
-	const overlayQuad = new Mesh(new PlaneGeometry(2, 2), outlineShader);
+	const quadGeometry = new PlaneGeometry(2, 2);
+	const horizQuad = new Mesh(quadGeometry, horizShader);
+	horizScene.add(horizQuad);
+	const overlayQuad = new Mesh(quadGeometry, outlineShader);
 	overlayScene.add(overlayQuad);
 
 	/** Reuse masks while source geometry and capacity remain compatible. */
@@ -354,29 +409,36 @@ export function createSelectionOutline() {
 
 	/** Render the mask before the main scene. Canvas dimensions use CSS pixels. */
 	function renderMaskPass(renderer: WebGLRenderer, camera: Camera, canvasWidth: number, canvasHeight: number) {
-		if (!hasMaskContent) return false;
+		if (!hasMaskContent || canvasWidth <= 0 || canvasHeight <= 0) return false;
 
 		// Match the drawing buffer's pixel ratio.
 		const pixelRatio = renderer.getPixelRatio();
 		const width = Math.floor(canvasWidth * pixelRatio);
 		const height = Math.floor(canvasHeight * pixelRatio);
+		if (width <= 0 || height <= 0) return false;
 
 		if (maskRT.width !== width || maskRT.height !== height) {
 			maskRT.setSize(width, height);
-			if (outlineShader.uniforms.uResolution) {
-				outlineShader.uniforms.uResolution.value = [width, height];
-			}
+			horizRT.setSize(width, height);
+			resolution[0] = width;
+			resolution[1] = height;
 		}
 
 		const oldRT = renderer.getRenderTarget();
-		const oldClearColor = renderer.getClearColor(new Color());
+		const oldClearColor = renderer.getClearColor(clearColorScratch);
 		const oldClearAlpha = renderer.getClearAlpha();
+		const oldAutoClear = renderer.autoClear;
 
 		renderer.setRenderTarget(maskRT);
 		renderer.setClearColor(0x000000, 0);
 		renderer.clear();
 		renderer.render(maskScene, camera);
 
+		renderer.autoClear = false;
+		renderer.setRenderTarget(horizRT);
+		renderer.render(horizScene, overlayCamera);
+
+		renderer.autoClear = oldAutoClear;
 		renderer.setRenderTarget(oldRT);
 		renderer.setClearColor(oldClearColor, oldClearAlpha);
 
@@ -418,9 +480,11 @@ export function createSelectionOutline() {
 		maskStateByKey.clear();
 
 		maskRT.dispose();
+		horizRT.dispose();
 		maskMaterial.dispose();
+		horizShader.dispose();
 		outlineShader.dispose();
-		overlayQuad.geometry.dispose();
+		quadGeometry.dispose();
 	}
 
 	return {

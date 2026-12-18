@@ -62,7 +62,6 @@ export function createBoxMaterial(opacity: number): ShaderMaterial {
           faceScale = vec2(vScale.x, vScale.z);
         } else {
           faceScale = vec2(vScale.z, vScale.y);
-          faceScale = vec2(vScale.y, vScale.z);
         }
         
         // Convert the world-space border width into UV space.
@@ -88,7 +87,7 @@ export function createBoxMaterial(opacity: number): ShaderMaterial {
       }
     `,
 		transparent: true,
-		depthWrite: true,
+		depthWrite: false,
 		depthTest: true,
 	});
 }

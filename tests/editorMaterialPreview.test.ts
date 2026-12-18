@@ -54,7 +54,8 @@ describe('mobile static preview', () => {
 			expect(shader.fragmentShader).toContain('material.specularColor *= editorSpecular;');
 			expect(shader.fragmentShader).not.toMatch(/\bfoliageRaw\b/);
 			expect(shader.fragmentShader).toContain('mod(float(nuanPaperCustomData),editorColumns)');
-			expect(shader.vertexShader).toContain('mix(uv2.y,uv3.y,0.25000000)');
+			expect(shader.vertexShader).toContain('mix(uv2.y,uv3.y,editorGradientParams.x)');
+			expect(shader.uniforms.editorGradientParams!.value.x).toBe(0.25);
 			expect(shader.fragmentShader).toContain('uniform sampler2D editorGradientMap, editorGradientMask;');
 		} finally {
 			material.dispose(); source.dispose(); Object.values(textures).forEach(texture => texture.dispose());

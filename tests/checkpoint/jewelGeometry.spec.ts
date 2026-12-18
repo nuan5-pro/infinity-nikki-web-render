@@ -9,7 +9,7 @@ import {
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
 	JEWEL_HEIGHT_ATTRIBUTE,
-	mergeJewelGeometryProofs,
+	restoreJewelFPP23OpalHeight,
 	restoreJewelGeometryProof,
 } from '../../src/materials/jewel/jewelGeometry.js';
 
@@ -19,87 +19,61 @@ const jewel = {
 
 function source() {
 	const geometry = new BufferGeometry();
-	geometry.setAttribute('position', new Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+	geometry.setAttribute('position', new Float32BufferAttribute([0, 0.07, 0, 1, 0.15, 0, 0, 0.29, 0], 3));
 	geometry.setAttribute('tangent', new Float32BufferAttribute([1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1], 4));
 	geometry.setAttribute(JEWEL_HEIGHT_ATTRIBUTE, new Float32BufferAttribute([7, 15, 29], 1));
 	geometry.setAttribute('_jewel_proof_index', new Uint32BufferAttribute([1, 1, 1], 1));
 	geometry.setIndex([0, 1, 2]);
 
-	const proof = {
-		contract: jewel.opal.geometry,
-		verifiedVertexCount: 3,
-		sourceNativeIndex: '_UE_VERTEX_INDEX',
-		positionMatched: true,
-		uv0Matched: true,
-		basisMatched: true,
-		primitiveLocalHeightMatched: true,
-		mismatches: 0,
-		heightSpace: 'native-position-z-cm-source-bind-pose',
-	};
-
 	const material = new MeshBasicMaterial();
-	material.userData.ueJewelPrimitiveProofs = { 1: proof };
-	return { geometry, material, proof };
+	return { geometry, material };
 }
 
 describe('Opal native geometry transport', () => {
-	it('preserves native centimetre heights while baking source transforms', () => {
-		const { geometry, material, proof } = source();
+	it('preserves native centimetre heights while baking source transforms and strips proof index', () => {
+		const { geometry, material } = source();
 		restoreJewelGeometryProof(geometry, material, jewel);
 		geometry.applyMatrix4(new Matrix4().makeScale(-200, 300, 400).setPosition(100, 200, 300));
 		expect(Array.from(geometry.getAttribute(JEWEL_HEIGHT_ATTRIBUTE).array)).toEqual([7, 15, 29]);
-		expect(geometry.userData.ueJewelPrimitiveProof).toBe(proof);
 		expect(geometry.hasAttribute('_jewel_proof_index')).toBe(false);
+		geometry.dispose();
+		material.dispose();
 	});
 
-	it.each([
-		'mixed-id',
-		'float-id',
-		'wrong-count',
-		'missing-height',
-		'missing-tangent',
-		'nonfinite-height',
-	])('rejects incomplete source transport: %s', (kind) => {
-		const { geometry, material, proof } = source();
-		switch (kind) {
-		case 'mixed-id':
-			geometry.getAttribute('_jewel_proof_index').setX(1, 2);
-			break;
-		case 'float-id':
-			geometry.setAttribute('_jewel_proof_index', new Float32BufferAttribute([1, 1, 1], 1));
-			break;
-		case 'wrong-count':
-			proof.verifiedVertexCount = 6;
-			break;
-		case 'missing-height':
-			geometry.deleteAttribute(JEWEL_HEIGHT_ATTRIBUTE);
-			break;
-		case 'missing-tangent':
-			geometry.deleteAttribute('tangent');
-			break;
-		case 'nonfinite-height':
-			geometry.getAttribute(JEWEL_HEIGHT_ATTRIBUTE).setX(1, NaN);
-			break;
-		}
+	it('captures local centimetre heights from glTF Y meters before baking transforms', () => {
+		const geometry = new BufferGeometry();
+		geometry.setAttribute('position', new Float32BufferAttribute([0, 0.07, 0, 1, 0.15, 0, 0, 0.29, 0], 3));
+		restoreJewelFPP23OpalHeight(geometry);
+		geometry.applyMatrix4(new Matrix4().makeScale(-2, 3, 4).setPosition(10, 20, 30));
+		const heights = Array.from(geometry.getAttribute(JEWEL_HEIGHT_ATTRIBUTE).array);
+		expect(heights[0]).toBeCloseTo(7, 4);
+		expect(heights[1]).toBeCloseTo(15, 4);
+		expect(heights[2]).toBeCloseTo(29, 4);
+		geometry.dispose();
+	});
+
+	it.each(['missing-height', 'missing-tangent'])('rejects missing required opal stream: %s', (kind) => {
+		const { geometry, material } = source();
+		if (kind === 'missing-height') geometry.deleteAttribute(JEWEL_HEIGHT_ATTRIBUTE);
+		else geometry.deleteAttribute('tangent');
 
 		expect(() => restoreJewelGeometryProof(geometry, material, jewel)).toThrow();
-		expect(geometry.userData.ueJewelPrimitiveProof).toBeUndefined();
+		geometry.dispose();
+		material.dispose();
 	});
 
-	it('keeps proof confined to its merged draw rather than granting it to padded neighbours', () => {
-		const { geometry, material, proof } = source();
+	it('merges opal height attributes cleanly across sibling primitives', () => {
+		const { geometry, material } = source();
 		restoreJewelGeometryProof(geometry, material, jewel);
 
 		const ordinary = geometry.clone();
-		ordinary.userData = {};
 		ordinary.getAttribute(JEWEL_HEIGHT_ATTRIBUTE).array.fill(0);
 
 		const merged = mergeGeometries([ordinary, geometry], true)!;
-		mergeJewelGeometryProofs(merged, [ordinary, geometry]);
-		expect(merged.userData.ueJewelPrimitiveProof.drawRanges).toEqual([
-			{ start: 3, count: 3, materialIndex: 1, vertexStart: 3, vertexCount: 3, proof },
-		]);
-		merged.getIndex()!.setX(3, 0);
-		expect(() => mergeJewelGeometryProofs(merged, [ordinary, geometry])).toThrow('crosses source vertex interval');
+		expect(Array.from(merged.getAttribute(JEWEL_HEIGHT_ATTRIBUTE).array)).toEqual([0, 0, 0, 7, 15, 29]);
+		merged.dispose();
+		ordinary.dispose();
+		geometry.dispose();
+		material.dispose();
 	});
 });

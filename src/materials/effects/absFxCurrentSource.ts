@@ -1,30 +1,3 @@
-export function absFxCurrentClock(selector: number, gameTime: number, unpausedTime: number): number {
-	return Math.abs(selector) > 0.00001 && selector >= 0 ? unpausedTime : gameTime;
-}
-
-export function absFxCurrentCoverageBinding(collectionAlpha: number, suppression?: number): { bound: boolean; suppression?: number } {
-	if (!Number.isFinite(collectionAlpha)) throw new Error('[ABSFX] actual collection alpha required');
-
-	if (suppression === undefined) {
-		if (collectionAlpha !== 0) throw new Error(
-			'[ABSFX] loose pixel opacity suppression binding unresolved outside exact zero-coverage domain',
-		);
-
-		return { bound: false };
-	}
-
-	if (!Number.isFinite(suppression)) throw new Error('[ABSFX] explicit finite opacity suppression required');
-
-	return { bound: true, suppression };
-}
-
-export function absFxCurrentCoverage(alpha: number, collectionAlpha: number, suppression?: number): number {
-	const binding = absFxCurrentCoverageBinding(collectionAlpha, suppression);
-	return binding.bound
-		? alpha * collectionAlpha * Math.max(0, Math.min(1, 1 - binding.suppression!))
-		: 0;
-}
-
 export const absFxCurrentMath = /* glsl */ `
 float absFxPower(float x,float p){return x<=0.0?0.0:exp2(log2(x)*p);}
 vec3 absFxPower(vec3 x,float p){return vec3(absFxPower(x.x,p),absFxPower(x.y,p),absFxPower(x.z,p));}

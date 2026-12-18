@@ -123,17 +123,20 @@ function fixture() {
 }
 
 describe('native FX split resource context', () => {
-	it('refuses invalid native profiles, mip ranges and missing resource headers', () => {
+	it('refuses invalid profiles, empty mip ranges and missing resource headers', () => {
 		const { material, config, result } = fixture();
 		const invalid = material.clone();
-		invalid.userData.waterFx.shader = 'unreviewed';
+		invalid.userData.waterFx = { ...config, blend: 'masked' };
 		expect(() => assertWaterFxMaterialAdmission(invalid)).toThrow('contract');
+
 		config.resources![0]!.mipChain[0]!.native.byteLength = 0;
-		expect(() => bindWaterFxResources(material, result)).toThrow('captured mip');
+		expect(() => bindWaterFxResources(material, result)).toThrow('invalid resource');
+
 		config.resources!.pop();
 		expect(() => bindWaterFxResources(material, result)).toThrow('Cubemap');
 	});
-	it('consumes typed original blocks through the pack parser for an ordinary visible canvas material', async () => {
+
+	it('decodes BC1 resources into a visible material and disposes its context cleanly', async () => {
 		const { material, result, dependency } = fixture();
 		bindWaterFxResources(material, result);
 
@@ -148,7 +151,8 @@ describe('native FX split resource context', () => {
 		result.dispose();
 		await expect(createWaterFxResourceMaterial(material, options)).rejects.toThrow('context');
 	});
-	it('rejects a mutated native block instead of decoding a PNG replacement', async () => {
+
+	it('rejects a mutated bundle block via FurnitureResources integrity check', async () => {
 		const { material, config, result, buffers } = fixture();
 		bindWaterFxResources(material, result);
 		new Uint8Array(buffers.get(config.resources![0]!.mipChain[0]!.native.resource)!)[16] = 1;

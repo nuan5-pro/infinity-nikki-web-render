@@ -175,16 +175,6 @@ function decodeFurniture(item: FurnitureDB['furniture'][number], data: Furniture
 
 	if (item.lightPreview !== undefined && item.lightPreview !== 'home-object-light-off') throw new Error('[Furniture] Invalid light preview state');
 
-	for (const [key, asset] of Object.entries(item.prepared ?? {})) {
-		if (
-			!/^(full|lite):(full|lite)$/.test(key) ||
-			!asset.path.startsWith('models-') ||
-			!asset.path.endsWith('.bin')
-		) throw new Error('[Furniture] Invalid prepared geometry profile');
-
-		furnitureAssetDigest(asset);
-	}
-
 	const offset = tuple(item.root_offset, data.defaults.furniture.root_offset, 3, 'root_offset');
 	const sources = new Set<number>();
 	return {
@@ -194,7 +184,6 @@ function decodeFurniture(item: FurnitureDB['furniture'][number], data: Furniture
 		colorings: item.colorings,
 		assembled: item.assembled ?? data.defaults.furniture.assembled,
 		lightPreview: item.lightPreview,
-		prepared: item.prepared,
 		root_offset: { x: offset[0]!, y: offset[1]!, z: offset[2]! },
 		meshes: item.meshes.map((mesh) => {
 			if (

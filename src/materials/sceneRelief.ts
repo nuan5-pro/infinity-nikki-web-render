@@ -96,7 +96,7 @@ vec3 sceneSourcePalette(vec3 source, float mask) {
 ` : ''}
 
 vec2 sceneReliefUV(vec2 uv, mat3 basis, vec3 view) {
-	vec3 tv = normalize(vec3(dot(view, normalize(basis[0])), dot(view, normalize(basis[1])), dot(view, basis[2])));
+	vec3 tv = normalize(vec3(vec2(dot(view, normalize(basis[0])), dot(view, normalize(basis[1]))) * sceneReliefSigns, dot(view, basis[2])));
 	float front = abs(tv.z);
 	vec2 ray = tv.xy * (-sceneHeight * (1.0 - pow(1.0 - front, 8.0)) / max(front, 1e-3));
 	vec2 height = texture2D(sceneHeightMap, uv).rg;

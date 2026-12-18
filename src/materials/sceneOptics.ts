@@ -75,7 +75,8 @@ sceneDirection = directionalLights[0].direction;
 #endif
 vec3 sceneStrip = pow(clamp(1.0 - abs(dot(sceneDirection, reflection)), 0.0, 1.0), sceneOpticsStrip.a)
 	* sceneOpticsStrip.rgb;
-vec2 sceneTv = vec2(dot(sourceView, normalize(tbn[0])), dot(sourceView, normalize(tbn[1])));
+vec2 sceneTv = vec2(dot(sourceView, normalize(tbn[0])), dot(sourceView, normalize(tbn[1])))
+	* vec2(sign(normalScale.x), -sign(normalScale.y));
 vec2 sceneDetailUv = (vMapUv + (sceneRawRG - 0.5) * sceneOpticsBump.x) * sceneOpticsBump.y
 	- 0.6 * sceneOpticsBump.z * sceneTv;
 float sceneBumpMask = dot(texture2D(sceneOrmMap, sceneDetailUv).rgb, sceneOpticsBumpChannel) * sceneDiffuse.a;

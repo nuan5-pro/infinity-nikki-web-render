@@ -106,7 +106,6 @@ export function evaluateSurfaceLampEmission(
 	states: SurfaceLampStates | null,
 ): [number, number, number] | null {
 	if (!readFurnitureSurfaceLamp(lamp) || !emission.every(Number.isFinite)) return null;
-	// Exact zero delta is independent of membership, not a guessed collection.
 	if (lamp.useDESLamp === 0 || emission.every((channel) => channel === 0)) return [...emission];
 
 	const membership = surfaceLampMembership(lamp, states);

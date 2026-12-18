@@ -12,10 +12,6 @@ import {
 } from '../../src/resources/resources.js';
 import { TEXTURE_SLOTS } from '../../src/materials/textureInputs.js';
 import { resolveTextureRef } from '../../src/materials/factory.js';
-import {
-	disposeNNClothResources,
-	readFurnitureNNCloth,
-} from '../../src/materials/nncloth/nnclothMaterial.js';
 import { disposeWaterFxResources } from '../../src/materials/water/waterFxAsset.js';
 import { readWaterFX } from '../../src/materials/water/waterFx.js';
 import { readEditorMaterialPreview } from '../../src/materials/editorMaterialPreview.js';
@@ -110,7 +106,6 @@ describe.skipIf(!catalog)('actual compact producer resources', () => {
 			foliage: readFurnitureFoliage,
 			parallaxCard: readFurnitureParallaxCard,
 			translucentCrystal: readFurnitureTranslucentCrystal,
-			nncloth: readFurnitureNNCloth,
 			waterFx: readWaterFX,
 		};
 
@@ -192,7 +187,6 @@ describe.skipIf(!catalog)('actual compact producer resources', () => {
 					}
 				}
 			} finally {
-				disposeNNClothResources(resources);
 				disposeWaterFxResources(resources);
 				disposeFoliageCycleAtlases(resources);
 				disposeRockProjectionCollections(resources);

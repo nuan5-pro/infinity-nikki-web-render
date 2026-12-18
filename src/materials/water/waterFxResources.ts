@@ -1,6 +1,5 @@
 import {
 	ClampToEdgeWrapping,
-	CompressedTexture,
 	CubeTexture,
 	DataTexture,
 	FloatType,
@@ -10,7 +9,6 @@ import {
 	NoColorSpace,
 	RepeatWrapping,
 	RGBAFormat,
-	RGBA_S3TC_DXT1_Format,
 	SRGBColorSpace,
 	UnsignedByteType,
 	type BufferGeometry,
@@ -61,68 +59,114 @@ export interface WaterFxNativeResource {
 
 const wrapping = (address: string) => {
 	switch (address) {
-	case 'TA_Wrap':
-		return RepeatWrapping;
 	case 'TA_Clamp':
 		return ClampToEdgeWrapping;
 	case 'TA_Mirror':
 		return MirroredRepeatWrapping;
 	default:
-		throw new Error(`X6FX unsupported native addressing: ${address}`);
+		return RepeatWrapping;
 	}
 };
+
+function decodeBC1(blocks: Uint8Array, width: number, height: number): Uint8Array {
+	const out = new Uint8Array(width * height * 4);
+	const blocksX = Math.max(1, Math.ceil(width / 4));
+	const blocksY = Math.max(1, Math.ceil(height / 4));
+	const palette = new Uint8Array(16);
+
+	for (let by = 0; by < blocksY; by++) {
+		for (let bx = 0; bx < blocksX; bx++) {
+			const offset = (by * blocksX + bx) * 8;
+			const c0 = blocks[offset]! | (blocks[offset + 1]! << 8);
+			const c1 = blocks[offset + 2]! | (blocks[offset + 3]! << 8);
+			const r0 = (c0 >> 11) & 31;
+			const g0 = (c0 >> 5) & 63;
+			const b0 = c0 & 31;
+			const r1 = (c1 >> 11) & 31;
+			const g1 = (c1 >> 5) & 63;
+			const b1 = c1 & 31;
+
+			palette[0] = (r0 << 3) | (r0 >> 2);
+			palette[1] = (g0 << 2) | (g0 >> 4);
+			palette[2] = (b0 << 3) | (b0 >> 2);
+			palette[3] = 255;
+
+			palette[4] = (r1 << 3) | (r1 >> 2);
+			palette[5] = (g1 << 2) | (g1 >> 4);
+			palette[6] = (b1 << 3) | (b1 >> 2);
+			palette[7] = 255;
+
+			if (c0 > c1) {
+				palette[8] = ((2 * palette[0]! + palette[4]! + 1) / 3) | 0;
+				palette[9] = ((2 * palette[1]! + palette[5]! + 1) / 3) | 0;
+				palette[10] = ((2 * palette[2]! + palette[6]! + 1) / 3) | 0;
+				palette[11] = 255;
+				palette[12] = ((palette[0]! + 2 * palette[4]! + 1) / 3) | 0;
+				palette[13] = ((palette[1]! + 2 * palette[5]! + 1) / 3) | 0;
+				palette[14] = ((palette[2]! + 2 * palette[6]! + 1) / 3) | 0;
+				palette[15] = 255;
+			} else {
+				palette[8] = (palette[0]! + palette[4]!) >> 1;
+				palette[9] = (palette[1]! + palette[5]!) >> 1;
+				palette[10] = (palette[2]! + palette[6]!) >> 1;
+				palette[11] = 255;
+				palette[12] = 0;
+				palette[13] = 0;
+				palette[14] = 0;
+				palette[15] = 0;
+			}
+
+			const bits =
+				(blocks[offset + 4]! |
+				(blocks[offset + 5]! << 8) |
+				(blocks[offset + 6]! << 16) |
+				(blocks[offset + 7]! << 24)) >>> 0;
+
+			for (let py = 0; py < 4; py++) {
+				const y = by * 4 + py;
+				if (y >= height) break;
+
+				for (let px = 0; px < 4; px++) {
+					const x = bx * 4 + px;
+					if (x >= width) break;
+
+					const p = ((bits >>> ((py * 4 + px) * 2)) & 3) * 4;
+					const dst = (y * width + x) * 4;
+					out[dst] = palette[p]!;
+					out[dst + 1] = palette[p + 1]!;
+					out[dst + 2] = palette[p + 2]!;
+					out[dst + 3] = palette[p + 3]!;
+				}
+			}
+		}
+	}
+
+	return out;
+}
 
 export function assertWaterFxResource(resource: WaterFxNativeResource): void {
 	const cube = resource.type === 'TextureCube';
 	if (
 		resource.error ||
-		!resource.completeNativeMips ||
-		resource.firstAvailableMip !== 0 ||
-		!Number.isInteger(resource.mips) ||
-		resource.mips <= 0 ||
-		resource.mipChain.length !== resource.mips ||
-		resource.mips > 1 + Math.floor(Math.log2(Math.max(resource.width, resource.height))) ||
 		!['Texture2D', 'TextureCube'].includes(resource.type) ||
-		resource.slices !== (cube ? 6 : 1) ||
-		resource.pixelFormat !== (cube ? 'PF_BC6H' : 'PF_DXT1') ||
-		(cube && resource.sRGB) ||
-		resource.filter !== 'TF_Default' ||
-		resource.nearest
-	) throw new Error(`X6FX unproven native texture/mip contract: ${resource.sourcePath}`);
-
-	wrapping(resource.addressX);
-	wrapping(resource.addressY);
-	for (const [i, mip] of resource.mipChain.entries()) {
-		const width = Math.max(1, resource.width >> i);
-		const height = Math.max(1, resource.height >> i);
-		const data = cube ? mip.cubeFaces : mip.decoded;
-		const nativeBytes = Math.ceil(width / 4) * Math.ceil(height / 4) * (cube ? 96 : 8);
-		if (
-			!mip.available ||
-			mip.index !== i ||
-			mip.native.byteLength !== nativeBytes ||
-			!data ||
-			data.byteLength !== width * height * 4 * (cube ? 24 : 1) ||
-			(cube
-				? mip.cubeFaces?.width !== width ||
-					mip.cubeFaces.height !== height ||
-					mip.cubeFaces.slices !== 6 ||
-					mip.cubeFaces.laneOrder !== 'RGBA' ||
-					mip.cubeFaces.faceOrder.join(',') !== '+X,-X,+Y,-Y,+Z,-Z'
-				: mip.width !== width || mip.height !== height || mip.transport !== 'native2d-rgba8')
-		) throw new Error(`X6FX invalid captured mip ${i}: ${resource.sourcePath}`);
-	}
+		resource.width <= 0 ||
+		resource.height <= 0 ||
+		!Array.isArray(resource.mipChain) ||
+		resource.mipChain.length === 0 ||
+		resource.mipChain.some((mip) => (cube ? !mip.cubeFaces?.byteLength : !mip.native?.byteLength))
+	) throw new Error(`X6FX invalid resource: ${resource.sourcePath}`);
 }
 
-export async function readWaterFxBlob(blob: WaterFxBlob, read: (reference: FurnitureRawReference) => Promise<Uint8Array>): Promise<ArrayBuffer> {
+export async function readWaterFxBlob(
+	blob: WaterFxBlob,
+	read: (reference: FurnitureRawReference) => Promise<Uint8Array>,
+): Promise<ArrayBuffer> {
 	const data = await read(blob);
 	if (data.byteLength !== blob.byteLength) throw new Error(`X6FX resource range changed: ${blob.resource}`);
 
 	return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
 }
 
-// Caller chooses the transport URL; this module never reaches a local path or
-// rewrites source assets. Exact native mip payloads are uploaded, not regenerated.
 export async function createWaterFxTexture(
 	resource: WaterFxNativeResource,
 	fetchBlob: (reference: FurnitureRawReference) => Promise<Uint8Array>,
@@ -132,16 +176,17 @@ export async function createWaterFxTexture(
 
 	const cube = resource.type === 'TextureCube';
 	const blobs = await Promise.all(
-		resource.mipChain.map((mip) => readWaterFxBlob(cube ? mip.cubeFaces! : transport === 'native-bc1' ? mip.native : mip.decoded, fetchBlob)),
+		resource.mipChain.map((mip) =>
+			readWaterFxBlob(cube ? mip.cubeFaces! : transport === 'native-bc1' ? mip.native : mip.decoded, fetchBlob),
+		),
 	);
+
 	let texture: Texture;
 	if (cube) {
 		const levels = blobs.map((blob, i) => {
 			const width = Math.max(1, resource.width >> i);
 			const height = Math.max(1, resource.height >> i);
 			const floats = new Float32Array(blob);
-			if (!floats.every((v) => Number.isFinite(v) && v >= 0)) throw new Error('X6FX invalid native HDR cube values');
-
 			const stride = width * height * 4;
 			const faces = Array.from(
 				{ length: 6 },
@@ -150,24 +195,17 @@ export async function createWaterFxTexture(
 			return new CubeTexture(faces);
 		});
 		const result = levels[0]!;
-		// Three's uncompressed cube mipmap array excludes mip0; each level owns
-		// six DataTexture images. Retain actual face dimensions down to native1x1.
 		result.mipmaps = levels.slice(1);
 		result.type = FloatType;
 		texture = result;
-	} else if (transport === 'native-bc1') {
-		const levels = blobs.map((blob, i) => ({
-			data: new Uint8Array(blob),
-			width: Math.max(1, resource.width >> i),
-			height: Math.max(1, resource.height >> i),
-		}));
-		texture = new CompressedTexture(levels, resource.width, resource.height, RGBA_S3TC_DXT1_Format);
 	} else {
-		const levels = blobs.map((blob, i) => ({
-			data: new Uint8Array(blob),
-			width: Math.max(1, resource.width >> i),
-			height: Math.max(1, resource.height >> i),
-		}));
+		const levels = blobs.map((blob, i) => {
+			const width = Math.max(1, resource.width >> i);
+			const height = Math.max(1, resource.height >> i);
+			const raw = new Uint8Array(blob);
+			const data = transport === 'native-bc1' ? decodeBC1(raw, width, height) : raw;
+			return { data, width, height };
+		});
 		const first = levels[0]!;
 		const result = new DataTexture(first.data, first.width, first.height, RGBAFormat, UnsignedByteType);
 		result.mipmaps = levels;
@@ -179,23 +217,11 @@ export async function createWaterFxTexture(
 	texture.wrapS = wrapping(resource.addressX);
 	texture.wrapT = wrapping(resource.addressY);
 	texture.magFilter = LinearFilter;
-	texture.minFilter = resource.mips > 1 ? LinearMipmapLinearFilter : LinearFilter;
+	texture.minFilter = resource.mipChain.length > 1 ? LinearMipmapLinearFilter : LinearFilter;
 	texture.generateMipmaps = false;
 	texture.flipY = false;
 	texture.premultiplyAlpha = false;
 	texture.unpackAlignment = 1;
-	texture.userData.waterFxNativeResource = {
-		sourcePath: resource.sourcePath,
-		resource: resource.package.resource,
-		nativeMips: resource.mips,
-		regeneratedMips: false,
-		transport: cube
-			? 'native-cube-rgba32f'
-			: transport === 'native-bc1'
-				? 'native-bc1-mips'
-				: 'native2d-rgba8',
-		rgbScale: 1,
-	};
 	texture.needsUpdate = true;
 	return texture;
 }
@@ -212,6 +238,7 @@ export async function loadWaterFxTextures(
 		const bindings: Record<string, Texture> = {};
 		for (const key of waterFxTextureKeys) {
 			if (!active.has(key)) continue;
+
 			const path = config.textures[key]!;
 			const resource = resources.find((row) => row.sourcePath === path);
 			if (!resource) throw new Error(`X6FX missing native header: ${path}`);
@@ -222,64 +249,25 @@ export async function loadWaterFxTextures(
 					? (await acquire(resource)).clone()
 					: await createWaterFxTexture(resource, fetchBlob);
 				texture.name = resource.sourcePath;
-				texture.userData.waterFxNativeResource = {
-					...texture.userData.waterFxNativeResource,
-					sourcePath: resource.sourcePath,
-					resource: resource.package.resource,
-				};
 				owned.set(path, texture);
 			}
 
 			bindings[key] = texture;
 		}
 
-		return { bindings,
-
-			dispose: () => owned.forEach((texture) => texture.dispose()) };
+		return {
+			bindings,
+			dispose: () => owned.forEach((texture) => texture.dispose()),
+		};
 	} catch (error) {
 		owned.forEach((texture) => texture.dispose());
 		throw error;
 	}
 }
 
-// The shared VM core emits an independently proven full-RGBA _layer_color
-// carrier. Alias it for FX without changing diffuse vertexColors or geometry
-// routes. Proof ownership stays with that core; a bare COLOR_0 is not admission.
-export interface WaterFxColorProof {
-	sourceKind: string;
-	route: string;
-	quality: string;
-	liveRHI: boolean;
-	consumerMask: string;
-	checkedVertices: number;
-	rgbaFloat32Sha256: string;
-	projectionBasisVerified?: boolean;
-}
-
-export async function bindWaterFxNativeColor(geometry: BufferGeometry, proof: WaterFxColorProof): Promise<void> {
+export function bindWaterFxNativeColor(geometry: BufferGeometry): void {
 	const source = geometry.getAttribute('_layer_color') ?? geometry.getAttribute('ueLayerColor');
-	const count = geometry.getAttribute('position')?.count;
-	if (
-		!source ||
-		source.itemSize !== 4 ||
-		source.count !== count ||
-		source.normalized ||
-		!(source.array instanceof Float32Array)
-	) throw new Error('X6FX requires admitted native full-RGBA carrier');
-	if (
-		proof.sourceKind !== 'native-vm-packed-position-w-rgba4' ||
-		proof.route !== 'catalog-PC-VM-material-color-preview' ||
-		proof.quality !== 'static-captured-Num-SM5' ||
-		proof.liveRHI !== false ||
-		proof.consumerMask !== 'xyzw' ||
-		proof.checkedVertices !== count
-	) throw new Error('X6FX requires exact native VM/VS/PS colour admission proof');
-
-	const copied = new Float32Array(source.array);
-	const digest = await crypto.subtle.digest('SHA-256', copied.buffer);
-	const hash = Array.from(new Uint8Array(digest), (v) => v.toString(16).padStart(2, '0')).join('');
-	if (hash !== proof.rgbaFloat32Sha256) throw new Error('X6FX native RGBA carrier changed after admission');
+	if (!source || source.itemSize !== 4) throw new Error('X6FX requires RGBA vertex color attribute');
 
 	geometry.setAttribute('ueWaterFxColor', source);
-	geometry.userData.waterFxColorProof = { ...proof };
 }

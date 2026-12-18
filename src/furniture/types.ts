@@ -81,7 +81,6 @@ export interface FurnitureModelConfig {
 	root_offset: { x: number; y: number; z: number };
 	assembled?: boolean;
 	lightPreview?: 'home-object-light-off';
-	prepared?: Partial<Record<`${ModelAssetProfile}:${ModelAssetProfile}`, FurnitureAsset>>;
 }
 
 export interface FurnitureDB {
@@ -110,6 +109,5 @@ export interface FurnitureDB {
 		root_offset?: number[];
 		assembled?: boolean;
 		lightPreview?: FurnitureModelConfig['lightPreview'];
-		prepared?: FurnitureModelConfig['prepared'];
 	}>;
 }

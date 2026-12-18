@@ -4,8 +4,21 @@ import {
 	ZeroFactor,
 	type GeometryGroup,
 	type MeshStandardMaterial,
+	type WebGLRenderer,
 } from 'three';
 import { registerMaterialDependencies } from '../../runtime/materialPreparation.js';
+
+const FULL_DRAW_GROUP: GeometryGroup = { start: 0, count: Infinity };
+const rendererCanvasAlpha = new WeakMap<WebGLRenderer, boolean>();
+
+function hasCanvasAlpha(renderer: WebGLRenderer): boolean {
+	let alpha = rendererCanvasAlpha.get(renderer);
+	if (alpha === undefined) {
+		alpha = renderer.getContext?.()?.getContextAttributes?.()?.alpha === true;
+		rendererCanvasAlpha.set(renderer, alpha);
+	}
+	return alpha;
+}
 
 function isDrawGroup(value: unknown): value is GeometryGroup {
 	if (!value || typeof value !== 'object' || !('start' in value) || !('count' in value)) return false;
@@ -28,10 +41,7 @@ function isDrawGroup(value: unknown): value is GeometryGroup {
 }
 
 export function translucentLaceDrawGroup(value: unknown): GeometryGroup {
-	// Three sends null for a single-material draw, although its callback type
-	// incorrectly says Object3D.Group. The direct draw still clamps this full
-	// descriptor to geometry.drawRange and the actual index/vertex buffer length.
-	if (value === null || value === undefined) return { start: 0, count: Infinity };
+	if (value === null || value === undefined) return FULL_DRAW_GROUP;
 	if (!isDrawGroup(value)) throw new Error('Invalid translucent lace geometry draw group');
 
 	return value;
@@ -46,15 +56,9 @@ export function installTranslucentLacePrepass(color: MeshStandardMaterial, depth
 	color.onBeforeRender = function (renderer, scene, camera, geometry, object, group) {
 		previous.call(this, renderer, scene, camera, geometry, object, group);
 
-		const attributes = renderer.getContext().getContextAttributes();
-		const canvasOpacity = attributes?.alpha === true && renderer.getRenderTarget() === null;
-		// UE's target alpha stores remaining background transmittance. A browser
-		// canvas with alpha instead needs accumulated opacity. RGB and coverage are
-		// identical; only the separate alpha source factor changes from 0 to 1.
+		const canvasOpacity = hasCanvasAlpha(renderer) && renderer.getRenderTarget() === null;
 		color.blendSrcAlpha = canvasOpacity ? OneFactor : ZeroFactor;
 		color.blendDstAlpha = OneMinusSrcAlphaFactor;
-		// WebGLRenderer has already computed modelViewMatrix/normalMatrix here.
-		// renderBufferDirect does not invoke Material.onBeforeRender recursively.
 		renderer.renderBufferDirect(camera, scene, geometry, depth, object, translucentLaceDrawGroup(group));
 	};
 	color.addEventListener('dispose', () => depth.dispose());

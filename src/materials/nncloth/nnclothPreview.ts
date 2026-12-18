@@ -71,8 +71,6 @@ export function createNNClothPreviewMaterial(
 	slots: Partial<Record<'D' | 'N' | 'D1', Texture | null>>,
 	source: Material,
 ): MeshStandardMaterial {
-	if (source.userData.nncloth) throw new Error('[NNClothPreview] native and editor preview contracts conflict');
-
 	const owned: Texture[] = [];
 
 	const texture = (role: 'D' | 'N' | 'D1') => {

@@ -3,7 +3,6 @@ import {
 	Color,
 	MeshBasicMaterial,
 	MeshStandardMaterial,
-	MultiplyBlending,
 	NoColorSpace,
 	SRGBColorSpace,
 	Vector2,
@@ -110,10 +109,8 @@ export function readEditorMaterialPreview(value: unknown): EditorMaterialPreview
 export function createEditorMaterialPreview(preview: EditorMaterialPreview, slots: Partial<Record<Role, Texture | null>>, source: Material): MeshBasicMaterial | MeshStandardMaterial {
 	if (!readEditorMaterialPreview(preview)) throw new Error('[EditorPreview] invalid source contract');
 	if (
-		source.userData.nncloth ||
 		source.userData.nnclothPreview ||
-		source.userData.jewel ||
-		source.userData.cabinetStatic
+		source.userData.jewel
 	) throw new Error('[EditorPreview] specialized material and generic preview conflict');
 
 	const owned: Texture[] = [];
@@ -167,17 +164,10 @@ export function createEditorMaterialPreview(preview: EditorMaterialPreview, slot
 	material.depthTest = source.depthTest;
 	material.alphaTest = preview.omitDynamicOverlay ? 0 : source.alphaTest;
 	material.blending = source.blending;
-	switch (render?.blend) {
-	case 'additive':
+	if (render?.blend === 'additive') {
 		material.blending = AdditiveBlending;
 		material.transparent = true;
 		material.depthWrite = false;
-		break;
-	case 'modulate':
-		material.blending = MultiplyBlending;
-		material.transparent = true;
-		material.depthWrite = false;
-		break;
 	}
 
 	material.toneMapped = source.toneMapped;
@@ -207,12 +197,15 @@ export function createEditorMaterialPreview(preview: EditorMaterialPreview, slot
 	};
 
 	const roles = [...new Set(preview.alpha.map((alpha) => alpha.role))];
+	const gradientMode = preview.gradient
+		? (preview.gradient.params[0] !== 1 ? 1 : 0) | (preview.gradient.params[0] !== 0 ? 2 : 0)
+		: 0;
 	material.customProgramCacheKey = () =>
 		`editor-material-2:${JSON.stringify({
 			alpha: preview.alpha,
 			uv: roles.map((role) => [role, preview.sampling[role]!.uv]),
 			vertex: preview.vertexColor,
-			gradient: preview.gradient,
+			gradient: gradientMode,
 			specular: preview.specular !== undefined,
 		})}`;
 	material.onBeforeCompile = (shader) => {
@@ -241,9 +234,9 @@ material.specularF90 *= mix(editorSpecular, 1.0, metalnessFactor);`);
 			shader.uniforms.editorGradientParams = { value: new Vector4(...gradient.params) };
 			shader.uniforms.editorGradientMaskTransform = { value: new Vector4(...preview.sampling.O!.transform) };
 			shader.uniforms.foliageRaw = { value: 0 };
-			declarations.push('varying vec2 vEditorGradientUv; varying float vEditorGradientWeight;');
-			vertex.push(`vEditorGradientUv=uv; vEditorGradientWeight=mix(${gradient.params[0] !== 1 ? 'uv2.y' : '0.0'},${gradient.params[0] !== 0 ? 'uv3.y' : '0.0'},${gradient.params[0].toFixed(8)});`);
-			fragment.push('uniform sampler2D editorGradientMap, editorGradientMask; uniform vec2 editorGradientGrid; uniform vec4 editorGradientParams, editorGradientMaskTransform; uniform float foliageRaw;');
+			declarations.push('uniform vec4 editorGradientParams; varying vec2 vEditorGradientUv; varying float vEditorGradientWeight;');
+			vertex.push(`vEditorGradientUv=uv; vEditorGradientWeight=mix(${gradient.params[0] !== 1 ? 'uv2.y' : '0.0'},${gradient.params[0] !== 0 ? 'uv3.y' : '0.0'},editorGradientParams.x);`);
+			fragment.push('uniform sampler2D editorGradientMap, editorGradientMask; uniform vec2 editorGradientGrid; uniform vec4 editorGradientMaskTransform; uniform float foliageRaw;');
 			shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
 float editorColumns=floor(editorGradientGrid.x);
 vec2 editorCell=vec2(mod(foliageRaw,editorColumns),floor(foliageRaw/editorColumns));
@@ -283,15 +276,35 @@ diffuseColor.rgb=clamp(mix(diffuseColor.rgb,editorOverlay,editorMask),0.0,1.0);`
 				`#include <common>\n${declarations.join('\n')}\n${attrs.join('\n')}`,
 			)
 			.replace('#include <uv_vertex>', `#include <uv_vertex>\n${vertex.join('\n')}`);
+		if (preview.vertexColor === 'alpha') {
+			shader.vertexShader = shader.vertexShader.replace(
+				'#include <color_vertex>',
+				`#if defined( USE_COLOR ) || defined( USE_COLOR_ALPHA ) || defined( USE_INSTANCING_COLOR ) || defined( USE_BATCHING_COLOR )
+vColor = vec4( 1.0 );
+#endif
+#ifdef USE_COLOR_ALPHA
+vColor.a *= color.a;
+#endif
+#ifdef USE_INSTANCING_COLOR
+vColor.rgb *= instanceColor.rgb;
+#endif
+#ifdef USE_BATCHING_COLOR
+vColor *= getBatchingColor( getIndirectIndex( gl_DrawID ) );
+#endif`,
+			);
+		}
 		shader.fragmentShader = shader.fragmentShader.replace(
 			'#include <common>',
 			`#include <common>\n${declarations.join('\n')}\n${fragment.join('\n')}`,
 		);
-		if (preview.vertexColor === 'alpha')
-			shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', '');
-
-		if (preview.vertexColor === 'rgb')
-			shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', 'diffuseColor.rgb*=vColor.rgb;');
+		if (preview.vertexColor === 'alpha' || preview.vertexColor === 'rgb') {
+			shader.fragmentShader = shader.fragmentShader.replace(
+				'#include <color_fragment>',
+				`#if defined( USE_COLOR ) || defined( USE_COLOR_ALPHA )
+diffuseColor.rgb *= vColor.rgb;
+#endif`,
+			);
+		}
 		// Coverage is declared explicitly; an empty list must not inherit map alpha.
 		const alpha = `diffuseColor.a=opacity${factors.map((factor) => `*${factor}`).join('')}${['alpha', 'rgba'].includes(preview.vertexColor) ? '*vColor.a' : ''};`;
 		shader.fragmentShader = shader.fragmentShader.replace('#include <alphatest_fragment>', `${alpha}\n#include <alphatest_fragment>`);

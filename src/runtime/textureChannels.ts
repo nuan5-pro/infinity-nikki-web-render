@@ -22,7 +22,12 @@ export function textureChannelVaries(texture: Texture | null | undefined, channe
 		canvas.width = canvas.height = 1;
 		// Canvas premultiplication can discard RGB under transparency. Only raw
 		// RGBA arrays or opaque bitmap readback prove a constant RGB channel.
-		for (let i = 3; i < data.length; i += 4) if (data[i] !== 255) return true;
+		for (let i = 3; i < data.length; i += 4) {
+			if (data[i] !== 255) {
+				channels.set(source, { version: source.version, varying: [true, true, true, true] });
+				return true;
+			}
+		}
 	}
 	if (!data?.length) return true;
 

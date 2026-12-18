@@ -89,45 +89,6 @@ export function waterCommonUniforms(config: WaterCommon) {
 	);
 }
 
-const fract = (value: number) => value - Math.floor(value);
-const saturate = (value: number) => Math.min(1, Math.max(0, value));
-const safeDivisor = (value: number) => (Math.abs(value) < 1e-5 ? (value < 0 ? -1e-5 : 1e-5) : value);
-
-export function waterCommonWaveUV(worldCm: [number, number], wave: WaterCommon['baseWave01'], speed: number, seconds: number): [number, number] {
-	return [
-		worldCm[0] * 1e-6 * wave[2] + seconds * speed * wave[0],
-		worldCm[1] * 1e-6 * wave[3] + seconds * speed * wave[1],
-	];
-}
-
-export function waterCommonCausticsUV(
-	config: Pick<WaterCommon, 'causticsProject' | 'causticsAtlas'>,
-	behindCm: [number, number, number],
-	objectCenterZCm: number,
-	seconds: number,
-): [number, number] {
-	const [px, py, scale] = config.causticsProject;
-	const [columns, rows, speed] = config.causticsAtlas;
-	const phase = fract(seconds * speed);
-	const height = objectCenterZCm - behindCm[2];
-	return [
-		(fract((behindCm[0] + px * height) * scale) + Math.floor(phase * columns * rows)) /
-			safeDivisor(columns),
-		(fract((behindCm[1] + py * height) * scale) + Math.floor(phase * rows)) / safeDivisor(rows),
-	];
-}
-
-export function waterNatureColorScaleBehindWater(
-	config: WaterCaustics,
-	sampleLinear: [number, number, number],
-	causticsAxialDepthCm: number,
-	transportAxialDepthCm: number,
-): [number, number, number] {
-	const fade = 1 - saturate(causticsAxialDepthCm * config.causticsAtlas[3]);
-	const transportBlend = Math.min(Math.max(transportAxialDepthCm, 0) * 0.02, 1);
-	return sampleLinear.map((value) => 1 + transportBlend * (Math.max(1 + value * fade * config.brightness, 0) - 1)) as [number, number, number];
-}
-
 export const waterCausticsSamplingShader = /* glsl */ `
 float waterCausticsSafeDivisor(float value) {
   return abs(value) < 1e-5 ? (value < 0.0 ? -1e-5 : 1e-5) : value;
@@ -155,30 +116,6 @@ vec3 waterNatureColorScaleBehindWater(vec3 behindCm, float objectCenterZCm, floa
 }
 `;
 
-export function waterCommonCausticsEmission(
-	config: WaterCommon,
-	sampleLinear: [number, number, number],
-	sceneLinear: [number, number, number],
-	axialDepthCm: number,
-	edge: number,
-): [number, number, number] {
-	const [brightness, low, high, light] = config.causticsLight;
-	const fade = 1 - saturate(axialDepthCm * config.causticsAtlas[3]);
-	const threshold = saturate((Math.max(...sceneLinear) - low) / (high - low));
-	const weight =
-		config.causticsDark +
-		threshold * threshold * (3 - 2 * threshold) * (light - config.causticsDark);
-	return sampleLinear.map((value, channel) => {
-		const emission = value * fade * brightness * edge * weight;
-		return Math.max(0, emission + config.selectionColor[3] * (config.selectionColor[channel]! - emission));
-	}) as [number, number, number];
-}
-
-// ed4b7554 PS L120-320 / L408-461. All positions supplied here are UE
-// world centimeters, including instance transforms; never mesh UV0.
-// Normal output is UE-world-space. The caller converts it to its view frame.
-// This is the noninteractive wave core; native UIWS RT normals/view overrides
-// remain separate inputs, not a fabricated neutral/white texture binding.
 export const waterCommonShader = /* glsl */ `
 ${waterCausticsSamplingShader}
 uniform sampler2D waterCommonBaseNormal;
@@ -240,9 +177,6 @@ vec3 waterCommonWaveNormal(vec3 worldCm, vec3 cameraCm, vec3 toCameraUE, float s
   horizon += clamp(v.z - 2.0 * dot(n, v) * n.z, 0.0, 1.0);
   n = normalize(n + v * horizon * waterCommonHorizon.z);
   n = mix(n, vec3(0.0, 0.0, 1.0), waterCommonFinalFlatten);
-  // Material[11].z NormalIntensity belongs to the UIWS mask at native
-  // L358-370, not this world-wave amplitude or FinalNormalFlatten (L319).
-  // Its value remains transported for the separate interaction consumer.
   return normalize(n);
 }
 vec2 waterCommonCausticsUV(vec3 behindCm, float objectCenterZCm, float seconds) {
@@ -252,7 +186,7 @@ vec3 waterCommonCausticsEmission(vec3 behindCm, float objectCenterZCm, vec3 scen
   vec3 caustic = texture2D(waterCommonCausticsTex, waterCommonCausticsUV(behindCm, objectCenterZCm, seconds), -1.0).rgb;
   caustic *= (1.0 - clamp(axialDepthCm * waterCommonCausticsAtlas.w, 0.0, 1.0)) * waterCommonCausticsLight.x * edge;
   float peak = max(sceneLinear.r, max(sceneLinear.g, sceneLinear.b));
-  float t = clamp((peak - waterCommonCausticsLight.y) / (waterCommonCausticsLight.z - waterCommonCausticsLight.y), 0.0, 1.0);
+  float t = clamp((peak - waterCommonCausticsLight.y) / waterCausticsSafeDivisor(waterCommonCausticsLight.z - waterCommonCausticsLight.y), 0.0, 1.0);
   float light = mix(waterCommonCausticsDark, waterCommonCausticsLight.w, t * t * (3.0 - 2.0 * t));
   return max(mix(caustic * light, waterCommonSelectionColor.rgb, waterCommonSelectionColor.a), vec3(0.0));
 }

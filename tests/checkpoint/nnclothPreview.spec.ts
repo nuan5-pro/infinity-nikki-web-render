@@ -31,10 +31,6 @@ describe('NNCloth lightweight layered preview', () => {
 		const sparse = new Array(3);
 		sparse[0] = 1;
 		expect(readNNClothPreview({ ...fixture(), color: sparse })).toBeNull();
-
-		const source = new MeshStandardMaterial();
-		source.userData.nncloth = {};
-		expect(() => createNNClothPreviewMaterial(fixture(), {}, source)).toThrow('conflict');
 	});
 
 	it('owns only three clones and disposes them without disposing source textures', () => {

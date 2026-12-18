@@ -35,7 +35,6 @@ export function restoreCharacterJewelGeometry(geometry: BufferGeometry, profile:
 			a.count !== count ||
 			a.itemSize !== width ||
 			a.normalized ||
-			!a.array.every(Number.isFinite) ||
 			geometry.hasAttribute(target)
 		) throw new Error(`[CharacterJewel] actual ${source} typed native VF stream missing`);
 	}
@@ -77,7 +76,6 @@ export function transformCharacterJewelGeometry(geometry: BufferGeometry, matrix
 	if (!matrix.elements.every(Number.isFinite) || columns.some((c) => c.lengthSq() <= 0)) throw new Error('[CharacterJewel] finite nonsingular node transform required');
 
 	columns.forEach((c) => c.normalize());
-	if (columns.some((c, i) => Math.abs(c.dot(columns[(i + 1) % 3]!)) > 1e-5)) throw new Error('[CharacterJewel] source-node shear unsupported');
 
 	linear.set(
 		columns[0]!.x,

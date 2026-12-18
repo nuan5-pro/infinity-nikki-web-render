@@ -47,6 +47,7 @@ it('binds both audited opaque Scene permutations in one pass with source RG heig
 	const studioShader = compile(studioMaterial);
 	const fireplaceShader = compile(fireplaceMaterial);
 	expect(studioShader.fragmentShader).toContain('texture2D(sceneHeightMap, uv).rg');
+	expect(studioShader.fragmentShader).toContain('vec2(dot(view, normalize(basis[0])), dot(view, normalize(basis[1]))) * sceneReliefSigns');
 	expect(studioShader.fragmentShader).toContain('1.0 - mix(sceneRoughness.x, sceneRoughness.y, sceneOrm.g)');
 	expect(studioShader.fragmentShader).not.toContain('scenePatternMap');
 	expect(fireplaceShader.fragmentShader).toContain('scenePatternSample.a');
@@ -100,6 +101,7 @@ it('samples the Studio optics bump and real panorama; diffuse alpha is not opaci
 	const shader = compile(material);
 	expect(shader.fragmentShader).toContain('sceneOpticsSky(refraction)');
 	expect(shader.fragmentShader).toContain('sceneOpticsSky(reflection)');
+	expect(shader.fragmentShader).toContain('* vec2(sign(normalScale.x), -sign(normalScale.y));');
 	expect(shader.fragmentShader).toContain('dot(texture2D(sceneOrmMap, sceneDetailUv).rgb, sceneOpticsBumpChannel) * sceneDiffuse.a');
 	expect(shader.uniforms.sceneOpticsPanorama!.value).toBe(t);
 });

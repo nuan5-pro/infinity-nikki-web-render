@@ -1,6 +1,6 @@
-import { Color, DoubleSide, GLSL3, ShaderMaterial, type Data3DTexture } from 'three';
+import { Color, DoubleSide, GLSL3, ShaderMaterial, type DataArrayTexture } from 'three';
 
-export function createIconMaterial(texture: Data3DTexture, depth: number): ShaderMaterial {
+export function createIconMaterial(texture: DataArrayTexture, depth: number): ShaderMaterial {
 	return new ShaderMaterial({
 		uniforms: {
 			textureArray: { value: texture },
@@ -28,10 +28,10 @@ export function createIconMaterial(texture: Data3DTexture, depth: number): Shade
       }
     `,
 		fragmentShader: `
-      precision highp sampler3D;
+      precision highp sampler2DArray;
       #include <common>
       #include <logdepthbuf_pars_fragment>
-      uniform sampler3D textureArray;
+      uniform sampler2DArray textureArray;
       uniform float textureDepth;
       uniform vec3 uDefaultColor;
       in vec2 vUv;
@@ -39,8 +39,8 @@ export function createIconMaterial(texture: Data3DTexture, depth: number): Shade
       in vec3 vInstanceColor;
       out vec4 fragColor;
       void main() {
-        float z = (vTextureIndex + 0.5) / textureDepth;
-        vec4 texColor = texture(textureArray, vec3(vUv.x, 1.0 - vUv.y, z));
+        float layer = clamp(floor(vTextureIndex + 0.5), 0.0, max(textureDepth - 1.0, 0.0));
+        vec4 texColor = texture(textureArray, vec3(vUv.x, 1.0 - vUv.y, layer));
         float borderW = 0.03;
         bool isBorder = vUv.x < borderW || vUv.x > (1.0 - borderW) ||
                         vUv.y < borderW || vUv.y > (1.0 - borderW);

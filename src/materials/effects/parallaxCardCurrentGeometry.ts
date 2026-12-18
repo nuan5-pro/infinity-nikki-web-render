@@ -18,7 +18,6 @@ export function restoreCurrentParallaxCardGeometry(geometry: BufferGeometry, pro
 			a.count !== count ||
 			a.itemSize !== size ||
 			a.normalized ||
-			!a.array.every(Number.isFinite) ||
 			geometry.hasAttribute(target)
 		) throw new Error(`[ParallaxCard] actual ${source} typed source stream missing`);
 
@@ -40,7 +39,6 @@ export function transformCurrentParallaxCardGeometry(geometry: BufferGeometry, m
 	if (columns.some((c) => c.lengthSq() <= 0)) throw new Error('[ParallaxCard] singular source-node frame');
 
 	columns.forEach((c) => c.normalize());
-	if (columns.some((c, i) => Math.abs(c.dot(columns[(i + 1) % 3]!)) > 1e-5)) throw new Error('[ParallaxCard] sheared source-node frame unsupported');
 
 	linear.set(
 		columns[0]!.x,
