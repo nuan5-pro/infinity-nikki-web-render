@@ -1,4 +1,4 @@
-import type { Scene, Camera, Light, Mesh, WebGLRenderer } from 'three';
+import type { Scene, Camera, Light, Mesh, Object3D, WebGLRenderer } from 'three';
 
 /** Let Three select the real depth recipes/groups/targets, but submit their
  * programs instead of drawing until the parallel compiler has completed. */
@@ -7,6 +7,8 @@ export async function prepareShadowPrograms(
 	scene: Scene,
 	camera: Camera,
 	stale: () => boolean,
+	target: Object3D = scene,
+	includeHidden = true,
 ) {
 	if (!renderer.shadowMap.enabled || stale()) return !stale();
 
@@ -21,7 +23,7 @@ export async function prepareShadowPrograms(
 
 	const previous = new Set(renderer.info.programs ?? []);
 	const draw = renderer.renderBufferDirect;
-	const target = renderer.getRenderTarget();
+	const renderTarget = renderer.getRenderTarget();
 	const face = renderer.getActiveCubeFace();
 	const mip = renderer.getActiveMipmapLevel();
 	// Borrow scene settings and actual light objects without scanning every
@@ -30,6 +32,25 @@ export async function prepareShadowPrograms(
 	compilationScene.children = lights;
 	compilationScene.environment = null;
 	compilationScene.fog = null;
+
+	const hidden: Object3D[] = [];
+	const culled: Object3D[] = [];
+	if (target !== scene) {
+		target.updateMatrixWorld(true);
+		const prepareTarget = (object: Object3D) => {
+			if (includeHidden && !object.visible) {
+				hidden.push(object);
+				object.visible = true;
+			}
+			if (object.castShadow && object.frustumCulled) {
+				culled.push(object);
+				object.frustumCulled = false;
+			}
+		};
+		if (includeHidden) target.traverse(prepareTarget);
+		else target.traverseVisible(prepareTarget);
+	}
+
 	try {
 		renderer.renderBufferDirect = (shadowCamera, shadowScene, geometry, material, object) => {
 			const carrier = Object.create(object) as Mesh;
@@ -41,10 +62,12 @@ export async function prepareShadowPrograms(
 			renderer.compile(carrier, shadowCamera, shadowScene ?? compilationScene);
 		};
 		renderer.shadowMap.needsUpdate = true;
-		renderer.shadowMap.render(casters, scene, camera);
+		renderer.shadowMap.render(casters, target as Scene, camera);
 	} finally {
+		for (const object of hidden) object.visible = false;
+		for (const object of culled) object.frustumCulled = true;
 		renderer.renderBufferDirect = draw;
-		renderer.setRenderTarget(target, face, mip);
+		renderer.setRenderTarget(renderTarget, face, mip);
 		// The preflight initialized maps, but has not rasterized any casters.
 		renderer.shadowMap.needsUpdate = true;
 	}

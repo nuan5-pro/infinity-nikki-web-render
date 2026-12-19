@@ -1,13 +1,38 @@
-import type { Camera, Material, Mesh, Scene, WebGLRenderer } from 'three';
+import type { Camera, Material, Mesh, Object3D, Scene, WebGLRenderer } from 'three';
 import { createGpuPreparation } from './gpuPreparation.js';
 
+type RenderableObject = Object3D & {
+	isMesh?: boolean;
+	isLine?: boolean;
+	material?: Material | Material[];
+	geometry?: Mesh['geometry'];
+};
+
+export interface PrepareObjectOptions {
+	includeHidden?: boolean;
+	updateShadows?: boolean;
+	onProgress?: (completed: number, total: number) => void;
+}
+
 type Prepare = (mesh: Mesh, stale: () => boolean) => Promise<boolean>;
+
+function isRenderable(object: Object3D): object is RenderableObject {
+	const candidate = object as RenderableObject;
+	return Boolean((candidate.isMesh || candidate.isLine) && candidate.material);
+}
+
+function materialsOf(object: RenderableObject): Material[] {
+	const material = object.material;
+	if (!material) return [];
+	return Array.isArray(material) ? material : [material];
+}
 
 export function createGroupPreparation(
 	renderer: WebGLRenderer,
 	context: () => { scene: Scene; camera: Camera | undefined },
 	invalidate: () => void,
 	onContextRestored?: () => void | Promise<void>,
+	isReady?: () => boolean,
 ) {
 	const budgetMs = 6;
 	const windowSize = 32;
@@ -24,8 +49,9 @@ export function createGroupPreparation(
 	});
 
 	type Candidate = {
-		mesh: Mesh;
+		mesh: RenderableObject;
 		materials: Material[];
+		updateShadows: boolean;
 		next: number;
 		active: Set<Material>;
 		frame: number;
@@ -79,6 +105,11 @@ export function createGroupPreparation(
 			}
 		}
 		if (!pending.size) return;
+
+		if (isReady && !isReady()) {
+			schedule();
+			return;
+		}
 
 		const target = renderer.getRenderTarget();
 		try {
@@ -135,7 +166,7 @@ export function createGroupPreparation(
 						// Recheck once at handoff in case an earlier dependency changed
 						// while this candidate's remaining materials were being prepared.
 						if (candidate.materials.every((material) => queue.ensure(candidate.mesh, material, scene, camera))) {
-							renderer.shadowMap.needsUpdate = true;
+							if (candidate.updateShadows) renderer.shadowMap.needsUpdate = true;
 							finish(candidate, true);
 							invalidate();
 						} else candidate.next = 0;
@@ -163,13 +194,14 @@ export function createGroupPreparation(
 				return;
 			}
 
-			const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+			const materials = materialsOf(mesh);
 			const { scene, camera } = context();
 			// A dye rebuild must not wait a frame for every unchanged, already-ready group.
 			if (
+				(!isReady || isReady()) &&
 				camera &&
-					renderer.getRenderTarget() === null &&
-					queue.areReady(mesh, materials, scene, camera)
+				renderer.getRenderTarget() === null &&
+				queue.areReady(mesh, materials, scene, camera)
 			) {
 				renderer.shadowMap.needsUpdate = true;
 				resolve(true);
@@ -177,35 +209,70 @@ export function createGroupPreparation(
 				return;
 			}
 
-			enqueue({ mesh, materials, stale, resolve, reject });
+			enqueue({ mesh, materials, updateShadows: true, stale, resolve, reject });
 			schedule();
 		});
+
+	async function prepareRenderables(
+		objects: RenderableObject[],
+		stale: () => boolean,
+		options?: { updateShadows?: boolean; onProgress?: (completed: number, total: number) => void },
+	) {
+		const items = objects.filter((object) => materialsOf(object).length > 0);
+		let completed = 0;
+		options?.onProgress?.(completed, items.length);
+		if (!items.length) return !disposed && !stale();
+
+		const updateShadows = options?.updateShadows ?? true;
+		// Enqueue in one pass. Calling prepare() per object would rescan the whole
+		// scene for every cached-readiness check before yielding to the browser.
+		const results = await Promise.all(items.map((mesh) => new Promise<boolean>((resolve, reject) => {
+			if (disposed || stale()) { resolve(false); return; }
+			enqueue({
+				mesh,
+				materials: materialsOf(mesh),
+				updateShadows,
+				stale,
+				resolve: (ready) => {
+					if (ready && !stale()) options?.onProgress?.(++completed, items.length);
+					resolve(ready);
+				},
+				reject,
+			});
+			schedule();
+		})));
+		return !stale() && results.every(Boolean);
+	}
 
 	return {
 		prepare,
 
+		async prepareObject(root: Object3D, stale: () => boolean, options?: PrepareObjectOptions) {
+			const { camera } = context();
+			if (disposed || !camera || stale()) return false;
+
+			const objects: RenderableObject[] = [];
+			const collect = (object: Object3D) => {
+				if (isRenderable(object) && camera.layers.test(object.layers)) objects.push(object);
+			};
+			if (options?.includeHidden === false) root.traverseVisible(collect);
+			else root.traverse(collect);
+
+			return prepareRenderables(objects, stale, {
+				updateShadows: options?.updateShadows ?? true,
+				onProgress: options?.onProgress,
+			});
+		},
+
 		async prepareScene(stale: () => boolean, onProgress?: (completed: number, total: number) => void) {
 			const { scene, camera } = context();
 			if (disposed || !camera || stale()) return false;
-			const meshes: Mesh[] = [];
+
+			const objects: RenderableObject[] = [];
 			scene.traverseVisible((object) => {
-				const mesh = object as Mesh;
-				if (mesh.isMesh && camera.layers.test(mesh.layers)) meshes.push(mesh);
+				if (isRenderable(object) && camera.layers.test(object.layers)) objects.push(object);
 			});
-			let completed = 0;
-			onProgress?.(completed, meshes.length);
-			// Enqueue in one pass. Calling prepare() per mesh would rescan the whole
-			// scene for every cached-readiness check before yielding to the browser.
-			const results = await Promise.all(meshes.map((mesh) => new Promise<boolean>((resolve, reject) => {
-				if (disposed || stale()) { resolve(false); return; }
-				enqueue({ mesh, stale, materials: Array.isArray(mesh.material) ? mesh.material : [mesh.material],
-					resolve: (ready) => {
-						if (ready && !stale()) onProgress?.(++completed, meshes.length);
-						resolve(ready);
-					}, reject });
-				schedule();
-			})));
-			return !stale() && results.every(Boolean);
+			return prepareRenderables(objects, stale, { updateShadows: true, onProgress });
 		},
 
 		dispose() {

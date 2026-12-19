@@ -1,4 +1,4 @@
-import type { Camera, IUniform, Scene, WebGLRenderer } from 'three';
+import type { Camera, IUniform, Object3D, Scene, WebGLRenderer } from 'three';
 import { createGroupPreparation } from './groupPreparation.js';
 import { prepareUniformArrayCache } from './uniformArrayCache.js';
 import { createShadowUpdates } from './shadowUpdates.js';
@@ -19,6 +19,8 @@ export interface RenderContextOptions {
 	/** Defaults to playback. False starts at time zero and disables animation-driven redraws. */
 	materialAnimation?: boolean;
 	outputUniforms?: Record<string, IUniform>;
+	/** Optional gate to defer GPU shader compilation until async scene.environment settles. */
+	isEnvironmentReady?: () => boolean;
 }
 
 const owners = new WeakSet<WebGLRenderer>();
@@ -51,7 +53,13 @@ export function createRenderContext(options: RenderContextOptions) {
 			invalidate: invalidateAnimation, lighting: options.lighting, clock: materialClock.read, isAnimating,
 		}));
 		if (options.outputUniforms) setOutputUniforms(renderer, options.outputUniforms);
-		preparation = createGroupPreparation(renderer, () => ({ scene, camera: options.getCamera() }), options.invalidate, options.onContextRestored);
+		preparation = createGroupPreparation(
+			renderer,
+			() => ({ scene, camera: options.getCamera() }),
+			options.invalidate,
+			options.onContextRestored,
+			options.isEnvironmentReady,
+		);
 	} catch (error) {
 		for (const cleanup of cleanups.reverse()) cleanup();
 
@@ -68,6 +76,37 @@ export function createRenderContext(options: RenderContextOptions) {
 		get disposed() { return disposed; },
 
 		prepare: preparation.prepare,
+		async prepareObject(
+			root: Object3D,
+			stale: () => boolean = () => false,
+			prepareOptions?: {
+				includeHidden?: boolean;
+				shadows?: boolean;
+				onProgress?: (completed: number, total: number) => void;
+			},
+		) {
+			const isStale = () => disposed || stale();
+			const shadows = (prepareOptions?.shadows ?? true) && renderer.shadowMap.enabled;
+			const ready = await preparation.prepareObject(root, isStale, {
+				includeHidden: prepareOptions?.includeHidden,
+				updateShadows: shadows,
+				onProgress: prepareOptions?.onProgress,
+			});
+			if (!ready || !shadows) return ready;
+
+			let hasShadowCaster = false;
+			const checkCaster = (object: Object3D) => {
+				if (hasShadowCaster) return;
+				if ('isMesh' in object && object.isMesh && object.castShadow) hasShadowCaster = true;
+			};
+			if (prepareOptions?.includeHidden === false) root.traverseVisible(checkCaster);
+			else root.traverse(checkCaster);
+			if (!hasShadowCaster) return true;
+
+			const camera = options.getCamera();
+			if (!camera || isStale()) return false;
+			return prepareShadowPrograms(renderer, scene, camera, isStale, root, prepareOptions?.includeHidden !== false);
+		},
 		async prepareScene(
 			stale: () => boolean,
 			onProgress?: (completed: number, total: number, phase: 'shaders' | 'shadows') => void,
