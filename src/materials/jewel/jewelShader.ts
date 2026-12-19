@@ -3,6 +3,7 @@ import {
 	LinearFilter,
 	LinearMipmapLinearFilter,
 	MeshBasicMaterial,
+	MeshStandardMaterial,
 	MirroredRepeatWrapping,
 	NearestFilter,
 	NoColorSpace,
@@ -206,7 +207,9 @@ mat3 jewelFrame(vec3 normal) {
     t = normalize(cross(abs(normal.z)<0.9 ? vec3(0,0,1) : vec3(0,1,0),normal));
     return mat3(t,cross(normal,t),normal);
   }
-  return mat3(t*inversesqrt(magnitude),b*inversesqrt(magnitude),normal);
+  vec3 tn = dot(t,t) > 0.00000001 ? normalize(t) : normalize(cross(abs(normal.z)<0.9 ? vec3(0,0,1) : vec3(0,1,0),normal));
+  vec3 bn = dot(b,b) > 0.00000001 ? normalize(b) : cross(normal,tn);
+  return mat3(tn,bn,normal);
 }
 vec3 jewelNormal(vec2 rg, float flatten, mat3 frame) {
   vec2 xy = rg*2.0-1.0;
@@ -232,6 +235,11 @@ float jewelEdge(vec3 normal, vec3 view, float power) {
 vec3 jewelPowPositive(vec3 colour, float power) {
   vec3 result = pow(max(colour,vec3(0.00000001)),vec3(power));
   return vec3(colour.r>0.0 ? result.r : 0.0,colour.g>0.0 ? result.g : 0.0,colour.b>0.0 ? result.b : 0.0);
+}
+vec3 jewelClampPreserveHue(vec3 c) {
+  vec3 p = max(c,vec3(0.0));
+  float peak = max(p.r,max(p.g,p.b));
+  return peak > 1.0 ? p / peak : p;
 }
 `;
 
@@ -294,7 +302,8 @@ float ramp = smoothstep(jFresnel_Setting.z,jFresnel_Setting.z+jFresnel_Setting.w
   mix(flowEdge,1.0,jFresnel_Setting.y));
 vec3 low = mix(jFresnel_Color_Inner.rgb,jFresnel_Color_Mid.rgb,min(2.0*ramp,1.0));
 vec3 high = mix(jFresnel_Color_Mid.rgb,jFresnel_Color_Outer.rgb,max(2.0*ramp-1.0,0.0));
-vec3 jewelColor = max(emission+mix(low,high,ramp)*ramp,vec3(0.0))+clamp(glass*jUseBaseColorTrans,0.0,1.0);
+jewelOutBase = clamp(glass*jUseBaseColorTrans,0.0,1.0);
+jewelOutEmissive = max(emission+mix(low,high,ramp)*ramp,vec3(0.0));
 `;
 
 const blueCrystalGlintCore = (translucent: boolean) => /* glsl */ `
@@ -309,9 +318,11 @@ vec3 sparkleRGB = (pow(max(sparkle.r,0.0),jGlint_Size1)*jGlint_Color1.rgb*jGlint
   pow(max(sparkle.g,0.0),jGlint_Size2)*jGlint_Color2.rgb*jGlint_Color2.a)*glintMask;
 float crystalFacing = max(dot(normal,view),0.0);
 vec3 crystalLight = max(sparkleRGB*jGlint_TotalEmissiveControl,0.0);
-jewelColor += crystalLight*(1.0+jGlint_TotalBaseColorControl)+body.rgb*max(jShinningPointIntensity,0.0);
+jewelOutBase = jewelClampPreserveHue(jewelOutBase+crystalLight*jGlint_TotalBaseColorControl);
+jewelOutEmissive += crystalLight*0.45+body.rgb*max(jShinningPointIntensity,0.0);
 ${translucent ? `float jewelOpacity = clamp(jOpacicyFresnelBase+(1.0-jOpacicyFresnelBase)*
-  pow(max(1.0-crystalFacing,0.0001),jOpacityFresnelExp),0.0,1.0);` : ''}
+  pow(max(1.0-crystalFacing,0.0001),jOpacityFresnelExp),0.0,1.0);
+jewelOutEmissive += 0.22*pow(max(1.0-crystalFacing,0.0),2.8)*mix(vec3(0.75,0.84,1.0),jewelClampPreserveHue(jReflectionColor1.rgb),0.45);` : ''}
 `;
 
 const jewelryOrnamentCore = (lines: boolean) => /* glsl */ `
@@ -346,7 +357,7 @@ vec3 strip = jJewel_StripSpecularColor.rgb*pow(max(1.0-abs(reflected.y),0.0),jJe
 vec3 edgeLight = jJewel_EdgeLightColor.rgb*pow(edge,jJewel_EdgeLightRange);
 vec4 srma = texture2D(jewelO,vJewelUV0);
 float roughness = srma.g*jJewel_SRM_Adjust.g;
-vec3 colour = body*(matcap+strip+edgeLight)*(1.0-roughness*jJewel_RoughnessOnSpec);
+vec3 colour = body*(matcap+strip+edgeLight)*clamp(1.0-roughness*jJewel_RoughnessOnSpec,0.0,1.0);
 vec3 hdr = jewelPowPositive(jewelCube(jewelS,reflect(-view,frame[2]),jewelScaleS),jJewel_HDR_Attributes.r);
 colour += body*(jJewel_D_Tint.rgb+hdr*jJewel_HDRColorTint.rgb*(0.1+0.9*edge*edge*edge));
 
@@ -360,9 +371,14 @@ vec3 emission = (colour*jJewel_Emissive+caustics*jCaustics_Color.rgb)*jEmissive_
 ${lines ? `
 vec3 line = texture2D(jewelD1,lineUV).rgb;
 vec4 lineORM = texture2D(jewelO1,lineUV);
-vec3 jewelColor = mix(max(colour+emission,0.0),
-  max(line*(1.0-lineORM.g*jJewel_SRM_Adjust.g)+line*jLine_EmissiveColor.rgb,0.0),lineWeight);` : `
-vec3 jewelColor = clamp(colour,0.0,1.0)+max(emission,0.0);`}
+jewelOutBase = mix(jewelClampPreserveHue(colour),clamp(line,0.0,1.0),lineWeight);
+jewelOutEmissive = mix(max(emission,vec3(0.0))*0.55,max(line*jLine_EmissiveColor.rgb,vec3(0.0))*0.55,lineWeight);
+jewelOutRoughness = mix(clamp(roughness,0.04,1.0),clamp(lineORM.g,0.04,1.0),lineWeight);
+jewelOutMetalness = mix(clamp(jJewel_SRM_Adjust.a,0.0,1.0),clamp(lineORM.b,0.0,1.0),lineWeight);` : `
+jewelOutBase = jewelClampPreserveHue(colour);
+jewelOutEmissive = max(emission,vec3(0.0))*0.55;
+jewelOutRoughness = clamp(roughness,0.04,1.0);
+jewelOutMetalness = clamp(jJewel_SRM_Adjust.a,0.0,1.0);`}
 `;
 
 const classicCore = (emissionOnly: boolean) => /* glsl */ `
@@ -389,9 +405,13 @@ bumpUV += tangentView*(-0.6*jBumpPattern_Height);
 float pattern = dot(texture2D(jewelT,bumpUV).rgb,jBumpPatternChannel.rgb);
 pattern *= mix(1.0,materialMask,jUseAlphaAsMask);
 core += base*pattern*jBumpPattern_Color.rgb*jBumpPattern_Color.a;
-vec3 jewelColor = ${emissionOnly ? 'vec3(0)' : 'clamp(core*jTotalIntensityControl,0.0,1.0)'} +
-  max(core,vec3(0))*jTotalIntensityControl*jHomeEmissiveToggle*
-  jJewel_Emissive*max(jJewel_EmissiveInShadow,1.0);
+vec3 classicEmissive = max(core,vec3(0.0))*jTotalIntensityControl*jHomeEmissiveToggle*
+  jJewel_Emissive*clamp(jJewel_EmissiveInShadow,0.5,1.0)*${emissionOnly ? '0.30' : '0.26'};
+float classicEmPeak = max(classicEmissive.r,max(classicEmissive.g,classicEmissive.b));
+jewelOutBase = ${emissionOnly ? 'vec3(0.0)' : 'jewelClampPreserveHue(core*jTotalIntensityControl)'};
+jewelOutEmissive = classicEmissive/(1.0+classicEmPeak*0.75);
+jewelOutRoughness = 0.16;
+jewelOutMetalness = 0.22;
 `;
 
 const blueCore = (rgbReflection: boolean, diffuseRefract: boolean) => /* glsl */ `
@@ -418,17 +438,23 @@ float facing = pow(max(1.0-abs(dot(normal,view)),0.0),jFresnelPower);
 colour += ${rgbReflection ? 'facing*detail.rgb*cubeColour.r' : 'vec3(facing*detail.g)'}*(jReflectionColor1.rgb*jReflectionIntensity-colour);
 vec3 base = mix(colour,surface,body.a*jUseBaseColorEmissiveLerp);
 vec3 emission = colour*jTotalEmissiveIntensity*(1.0-body.a*jUseBaseColorEmissiveLerp);
-vec3 jewelColor = clamp(base,0.0,1.0)+max(emission,vec3(0));
+jewelOutBase = jewelClampPreserveHue(base);
+jewelOutEmissive = max(emission,vec3(0.0))*0.45;
+jewelOutRoughness = 0.14;
+jewelOutMetalness = 0.06;
 `;
 
 const opaqueCubeCore = (splitEmission: boolean) => /* glsl */ `
 mat3 frame = jewelFrame(normalize(vJewelNormal));
 vec3 view = jewelView();
 vec3 normal = jewelFacingNormal(jewelNormal(texture2D(jewelN,vJewelUV0*jBaseTiling).rg,0.0,frame));
-vec2 tangentView = vec2(dot(frame[0],view),dot(frame[1],view));
+vec2 tangentView = clamp(vec2(dot(frame[0],view),dot(frame[1],view)),vec2(-1.0),vec2(1.0));
 vec2 bodyUV = vJewelUV0*jBaseTiling + tangentView*(0.05*jBase_Color_Depth-0.025);
 vec3 body = texture2D(jewelD,bodyUV).rgb;
-body *= jewelCube(jewelS,mix(-view,reflect(-view,normal),jUseNormalReflection),jewelScaleS);
+vec3 cubeSample = max(jewelCube(jewelS,mix(-view,reflect(-view,normal),jUseNormalReflection),jewelScaleS,max(jCubemapSharpness,1.5)),vec3(0.0));
+float cubeLuma = dot(cubeSample,vec3(0.2126,0.7152,0.0722));
+vec3 cubeMod = mix(cubeSample,vec3(cubeLuma),0.65);
+body *= mix(vec3(0.42),vec3(1.12),cubeMod/(0.65+cubeMod));
 vec2 emissionUV = jewelUV(jEmissiveSelectUV)+tangentView*(0.05*jEmissive_Depth-0.025);
 vec2 flow = texture2D(jewelO,jewelUV(jEmissiveSelectUV)*jFlowmapTiling.xy).rg*2.0-1.0;
 vec2 flowOffset = flow*jFlowmapIntensity;
@@ -442,7 +468,12 @@ range = range*range*(3.0-2.0*range);
 vec3 inner = mix(jFresnel_Color_Inner.rgb,jFresnel_Color_Mid.rgb,min(range*2.0,1.0));
 vec3 outer = mix(jFresnel_Color_Mid.rgb,jFresnel_Color_Outer.rgb,clamp((range-0.5)*2.0,0.0,1.0));
 emission += mix(inner,outer,range)*range;
-vec3 jewelColor = clamp(body*jTintColor.rgb,0.0,1.0)+max(emission,vec3(0));
+vec3 cubeEm = max(emission,vec3(0.0))*0.28;
+float cubeEmPeak = max(cubeEm.r,max(cubeEm.g,cubeEm.b));
+jewelOutBase = jewelClampPreserveHue(body*jTintColor.rgb);
+jewelOutEmissive = cubeEm/(1.0+cubeEmPeak*0.45);
+jewelOutRoughness = 0.16;
+jewelOutMetalness = 0.18;
 `;
 
 const jewelryCore = /* glsl */ `
@@ -485,7 +516,14 @@ vec3 colour = mix(fake,hdr+detail+body*jJewel_D_Tint.rgb,pseudoOpacity)+matcap;
 vec3 diy = (secondSample.rgb*jDIY_UserColor.rgb+vec3(jDIY_BaseColorBias))*jDIY_BaseColorScale;
 colour = mix(colour,diy*mix(colour,vec3(dot(colour,vec3(0.3,0.59,0.11))),0.9),jIsApplyingDIYColor);
 float emissionMask = clamp(srma.r+1.0-jJewel_UseEmissiveMask_SRMA_R_,0.0,1.0);
-vec3 jewelColor = clamp(colour,0.0,1.0)+max(colour,vec3(0))*emissionMask*jJewel_Emissive;
+vec3 matcapColor = max(colour,vec3(0.0));
+float matcapPeak = max(matcapColor.r,max(matcapColor.g,matcapColor.b));
+vec3 matcapEm = matcapColor*emissionMask*jJewel_Emissive*0.14;
+float matcapEmPeak = max(matcapEm.r,max(matcapEm.g,matcapEm.b));
+jewelOutBase = matcapPeak > 1.0 ? (matcapColor/matcapPeak)*0.78 : matcapColor;
+jewelOutEmissive = matcapEm/(1.0+matcapEmPeak*1.15);
+jewelOutRoughness = clamp(srma.g*jJewel_SRM_Adjust.g,0.04,1.0);
+jewelOutMetalness = clamp(jJewel_SRM_Adjust.a,0.0,1.0);
 `;
 
 const opalParallax = /* glsl */ `
@@ -558,14 +596,18 @@ emission *= emissiveMask*jEimssive_Overall_Intensity_Day*jHomeEmissiveToggle;
 vec3 background = mix(jBase_Background_Color.rgb,bodySample.rgb,jBaseColor_Edge_Alpha);
 vec3 base = mix(background,bodySample.rgb,emissiveSample.r);
 base = mix(jBaseColor_Edge.rgb,base,bleed);
-vec3 jewelColor = clamp(base,0.0,1.0)+max(emission,vec3(0));
+jewelOutBase = jewelClampPreserveHue(base);
+jewelOutEmissive = max(emission,vec3(0.0))*0.45;
+jewelOutRoughness = clamp(orm.g,0.08,1.0);
+jewelOutMetalness = clamp(orm.b,0.0,1.0);
 `;
 
-/** Captured material colour only: one ordinary pass, no scene refraction/OIT. */
+/** Captured material colour with UE5 DefaultLit PBR response on lit jewel families. */
 export function createJewelMaterial(
 	jewel: FurnitureJewel,
 	textures: Partial<Record<string, Texture | null>>,
-): MeshBasicMaterial {
+): MeshBasicMaterial | MeshStandardMaterial {
+	const litPbr = jewel.family !== 'fake-transparent-glass' && !(jewel.family === 'jewel' && jewel.emissionOnly);
 	const fastOpal = jewel.family === 'opal-skin-parallax';
 	const height = Boolean(jewel.opal?.heightGradient || fastOpal);
 	const owned: Texture[] = [];
@@ -643,15 +685,27 @@ export function createJewelMaterial(
 			? (sampling.D ?? null)
 			: null;
 
-	const material = new MeshBasicMaterial({
-		map: cutoutMap,
-		alphaMap: cutoutAlphaMap,
-		transparent: jewel.blend === 'translucent',
-		opacity: 1,
-		depthWrite: jewel.blend !== 'translucent',
-		alphaTest: jewel.blend === 'masked' ? jewel.alphaCutoff : 0,
-		forceSinglePass: true,
-	});
+	const material = litPbr
+		? new MeshStandardMaterial({
+			map: cutoutMap,
+			alphaMap: cutoutAlphaMap,
+			roughness: 0.2,
+			metalness: 0.1,
+			transparent: jewel.blend === 'translucent',
+			opacity: 1,
+			depthWrite: jewel.blend !== 'translucent',
+			alphaTest: jewel.blend === 'masked' ? jewel.alphaCutoff : 0,
+			forceSinglePass: true,
+		})
+		: new MeshBasicMaterial({
+			map: cutoutMap,
+			alphaMap: cutoutAlphaMap,
+			transparent: jewel.blend === 'translucent',
+			opacity: 1,
+			depthWrite: jewel.blend !== 'translucent',
+			alphaTest: jewel.blend === 'masked' ? jewel.alphaCutoff : 0,
+			forceSinglePass: true,
+		});
 	if (jewel.opal?.parallax) material.defines = { USE_TANGENT: '' };
 	material.userData.jewel = jewel;
 	material.addEventListener('dispose', () => owned.forEach((texture) => texture.dispose()));
@@ -713,8 +767,9 @@ export function createJewelMaterial(
 
 	const uvKey = [...usedUvs].sort().join(',');
 	material.customProgramCacheKey = () =>
-		`jewel-native-4:${JSON.stringify([
+		`jewel-native-6:${JSON.stringify([
 			jewel.family,
+			litPbr,
 			jewel.alphaMode,
 			!!jewel.emissionOnly,
 			!!jewel.rgbReflection,
@@ -845,7 +900,7 @@ ${height ? 'vJewelObjectHeight = _jewel_object_height;' : ''}`,
 			alpha = '1.0+jUseAlphaMask*(body.r-1.0)';
 			break;
 		case 'jewelry-r-a':
-			alpha = 'bodySample.a*clamp(secondSample.r+step(jJewel_2UColor_A_Usage,0.5),0.0,1.0)';
+			alpha = 'bodySample.a*clamp(secondSample.a+step(jJewel_2UColor_A_Usage,0.5),0.0,1.0)';
 			break;
 		case 'opal-a':
 		case 'opal-parallax-a':
@@ -868,11 +923,25 @@ ${height ? 'vJewelObjectHeight = _jewel_object_height;' : ''}`,
 				'#include <map_fragment>',
 				`
 if (!jewelCoordinatesReady) discard;
+vec3 jewelOutBase = vec3(1.0);
+vec3 jewelOutEmissive = vec3(0.0);
+float jewelOutAlpha = 1.0;
+float jewelOutRoughness = 0.2;
+float jewelOutMetalness = 0.1;
+{
 ${core}
-diffuseColor.rgb *= jewelColor;
-diffuseColor.a = clamp(${alpha},0.0,1.0);`,
+jewelOutAlpha = clamp(${alpha},0.0,1.0);
+}
+diffuseColor.rgb *= ${litPbr ? 'jewelOutBase' : '(jewelOutBase+jewelOutEmissive)'};
+diffuseColor.a = jewelOutAlpha;`,
 			)
 			.replace('#include <alphamap_fragment>', '');
+		if (litPbr) {
+			shader.fragmentShader = shader.fragmentShader
+				.replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp(jewelOutRoughness,0.04,1.0);')
+				.replace('#include <metalnessmap_fragment>', 'float metalnessFactor = clamp(jewelOutMetalness,0.0,1.0);')
+				.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += jewelOutEmissive;');
+		}
 	};
 	return material;
 }

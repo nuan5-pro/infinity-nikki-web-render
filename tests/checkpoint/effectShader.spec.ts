@@ -112,6 +112,42 @@ describe('EffectBase native noise', () => {
 		material.dispose();
 		expect(() => createEffectMaterial(effect, source, source, source)).toThrow('both native textures');
 	});
+
+	it('clamps bubble HSV saturation and applies highlight shoulder for edge bubbles', () => {
+		const bubbleEffect: FurnitureEffect = {
+			family: 'bubble',
+			version: 1,
+			vertexMask: 'none',
+			textureSRGB: [true, false, true, true],
+			textureNearest: [false, false, false, false],
+			bubble: {
+				mode: 'edge',
+				color: [2, 2, 0.6],
+				edgeColor: [5, 4.5, 3.5],
+				smokeColor: [3, 2, 0.6],
+				specColor: [1, 1, 0.7],
+				exponents: [1, 1, 1],
+				opacity: [0.85, -0.2, 1, 0.4],
+				smokeOpacity: -0.65,
+				smokeEdge: 0.25,
+				emissivePower: 5,
+				warpIntensity: 0.01,
+				specSize: 2.35,
+				edgeLight: [3, 2, 0.6],
+				edgeRange: [4.6, -0.05, 0.7],
+				saturation: 0.2,
+			},
+		};
+		const material = createEffectMaterial(bubbleEffect, new Texture(), new Texture(), new Texture());
+		try {
+			const shader = shaderSource(material);
+			expect(material.customProgramCacheKey()).toContain('furniture_effect_v3_bubble_edge_');
+			expect(shader.fragmentShader).toContain('hsv.y = clamp(hsv.y + amount, 0.0, 1.0);');
+			expect(shader.fragmentShader).toContain('if (effectPeak > 0.85)');
+		} finally {
+			material.dispose();
+		}
+	});
 });
 
 describe('Layered additive effect', () => {

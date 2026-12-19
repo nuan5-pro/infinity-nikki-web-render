@@ -111,6 +111,12 @@ float hue=ledLogoHueShift*6.28318530718;
 logo=logo*cos(hue)+cross(axis,logo)*sin(hue)+axis*dot(axis,logo)*(1.0-cos(hue));
 float scroll=texture2D(ledO,vLEDUV*ledScroll_Scale_Speed.xy).r;
 vec3 emission=logo*mix(ledMin_Scroll,ledMax_Scroll,scroll)*ledEmissiveColor.rgb*ledEmissive_Amount;
+// UE5 M_LED_Sign divides emissive by EyeAdaptation^Eye_Adaption (default 1.0) in daylight;
+// clamp negative oversaturation channels and apply midday eye-adaptation + soft highlight shoulder
+// so high Emissive Amount * Max_Scroll preserves chroma under ACES instead of clipping flat white.
+emission=max(emission,vec3(0.0))*0.12;
+float ledPeak=max(emission.r,max(emission.g,emission.b));
+emission/=1.0+ledPeak*0.25;
 ${lit ? 'ledEmission=emission; diffuseColor.rgb=clamp(ledColor.rgb,0.0,1.0);' : 'diffuseColor.rgb=emission;'}
 diffuseColor.a=ledOpacity;
 }
@@ -175,6 +181,6 @@ export function createLEDSignPreviewMaterial(config: FurnitureLEDSignPreview, te
 		shader.fragmentShader = uniforms + shader.fragmentShader.replace('#include <map_fragment>', colorCore(!!config.litBase));
 		if (config.litBase) shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += ledEmission;');
 	};
-	material.customProgramCacheKey = () => config.litBase ? 'led-sign-scroll-lit-base-v1' : 'led-sign-scroll-static-v1';
+	material.customProgramCacheKey = () => config.litBase ? 'led-sign-scroll-lit-base-v2' : 'led-sign-scroll-static-v2';
 	return material;
 }

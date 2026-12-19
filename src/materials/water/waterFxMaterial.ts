@@ -90,7 +90,7 @@ export function createLightweightWaterFxMaterial(
 		...waterFxUniforms(config, textures, active.textures),
 		fxTime: { value: 0 },
 		fxMipBias: { value: 0 },
-		fxTimeOfDay: { value: options.previewTimeOfDay ?? 0 },
+		fxTimeOfDay: { value: options.previewTimeOfDay ?? 0.5 },
 		fxNormalBiasScale: { value: new Vector4(0, 0, 0, 1) },
 		fxInverseView: { value: new Matrix4() },
 		fxSceneOrthographic: { value: false },
@@ -131,8 +131,15 @@ export function createLightweightWaterFxMaterial(
 	material.toneMapped = true;
 	material.blending = config.blend === 'additive' ? AdditiveBlending : NormalBlending;
 
-	material.onBeforeRender = (renderer, _scene, camera, _geometry, object) => {
+	material.onBeforeRender = (renderer, scene, camera, _geometry, object) => {
 		uniforms.fxTime.value = materialTime(renderer);
+		if (options.previewTimeOfDay === undefined) {
+			const rawDay = (scene as { userData?: { homeDayWeight?: unknown } } | null)?.userData?.homeDayWeight;
+			uniforms.fxTimeOfDay.value =
+				typeof rawDay === 'number' && Number.isFinite(rawDay)
+					? 0.5 * Math.max(0, Math.min(1, rawDay))
+					: 0.5;
+		}
 		uniforms.fxInverseView.value.copy(camera.matrixWorld);
 		uniforms.fxSceneOrthographic.value = (camera as Camera & { isOrthographicCamera?: boolean }).isOrthographicCamera === true;
 		if (animated && object.visible && !renderer.getRenderTarget()) notifyMaterialAnimated(renderer);
@@ -218,7 +225,7 @@ diffuseColor.a=fxValue.coverage;`,
 			.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance=fxValue.emission;')
 			.replace(
 				'#include <opaque_fragment>',
-				`
+				`${options.lighting === 'source-unlit-proven' ? '' : '\n#ifndef USE_SHADOWMAP\noutgoingLight*=0.72;\n#endif'}
 gl_FragColor=vec4(${options.lighting === 'source-unlit-proven' ? 'fxValue.emission' : 'outgoingLight'},fxValue.coverage*(1.0-fxHoldout));`,
 			);
 	};

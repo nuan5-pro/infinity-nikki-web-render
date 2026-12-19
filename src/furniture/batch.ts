@@ -53,6 +53,60 @@ const opaqueDepthMaterial = createOpaqueShadowMaterial(
 );
 const opaqueDistanceMaterial = createOpaqueShadowMaterial(new MeshDistanceMaterial());
 
+const NON_SHADOW_USER_DATA_KEYS = [
+	'glass',
+	'gameplayGlass',
+	'stainedGlass',
+	'stainedGlassStatic',
+	'translucentCrystal',
+	'translucentLace',
+	'liquidVolumeStatic',
+	'mirror',
+	'water',
+	'waterSmallProp',
+	'waterGlintDetail',
+	'waterFx',
+	'effect',
+	'foam',
+	'animalSimpleTrans',
+	'sphereBillboardCurrent',
+	'diamondBillboardCurrent',
+	'staticEffectCarrier',
+	'characterJewel',
+] as const;
+
+const NON_SHADOW_JEWEL_MODES = new Set(['blue-crystal-translucent', 'fake-transparent-glass']);
+
+/** Glass, translucent, water, and effect surfaces should not cast solid opaque shadows. */
+export function castsFurnitureShadow(material: Material): boolean {
+	if (material.transparent) return false;
+
+	const ud = material.userData as Record<string, unknown> | undefined;
+	if (!ud) return true;
+
+	const render = ud.render as { blend?: unknown } | undefined;
+	if (typeof render?.blend === 'string' && render.blend !== 'opaque' && render.blend !== 'masked') {
+		return false;
+	}
+
+	for (const key of NON_SHADOW_USER_DATA_KEYS) {
+		if (ud[key]) return false;
+	}
+
+	const jewel = ud.jewel as { blend?: unknown; family?: unknown; mode?: unknown } | undefined;
+	if (jewel) {
+		if (
+			jewel.blend === 'translucent' ||
+			(typeof jewel.family === 'string' && NON_SHADOW_JEWEL_MODES.has(jewel.family)) ||
+			(typeof jewel.mode === 'string' && NON_SHADOW_JEWEL_MODES.has(jewel.mode))
+		) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
 function hasShadowCutoutOrDisplacement(source: Material): boolean {
 	const standard = source as MeshStandardMaterial;
 	return (
@@ -146,11 +200,19 @@ export class FurnitureBatch {
 		this.shadowDataUniform = null;
 		for (const material of new Set(materials)) bindPaperMaterial(material, this.data);
 
-		const slotKeys = materials.map(shadowPaperKey);
+		const slotCastsShadow = materials.map(castsFurnitureShadow);
+		const anyCastsShadow = slotCastsShadow.some(Boolean);
+		const allCastShadow = anyCastsShadow && slotCastsShadow.every(Boolean);
+		mesh.castShadow = anyCastsShadow;
+		if (!anyCastsShadow) return mesh;
+
+		const slotKeys = materials.map((material, index) => (slotCastsShadow[index] ? shadowPaperKey(material) : null));
 		const needsCustomShadow = slotKeys.some((key) => key !== null);
 		if (!needsCustomShadow) {
-			const cutoutSource = materials.find(hasShadowCutoutOrDisplacement) as MeshStandardMaterial | undefined;
-			if (!cutoutSource) {
+			const cutoutSource = materials.find(
+				(material, index) => slotCastsShadow[index] && hasShadowCutoutOrDisplacement(material),
+			) as MeshStandardMaterial | undefined;
+			if (!cutoutSource && allCastShadow) {
 				mesh.customDepthMaterial = opaqueDepthMaterial;
 				mesh.customDistanceMaterial = opaqueDistanceMaterial;
 				return mesh;
@@ -158,14 +220,14 @@ export class FurnitureBatch {
 
 			const depth = new MeshDepthMaterial({
 				depthPacking: RGBADepthPacking,
-				map: cutoutSource.map ?? null,
-				alphaMap: cutoutSource.alphaMap ?? null,
-				alphaTest: cutoutSource.alphaToCoverage ? 0.5 : cutoutSource.alphaTest,
+				map: cutoutSource?.map ?? null,
+				alphaMap: cutoutSource?.alphaMap ?? null,
+				alphaTest: cutoutSource ? (cutoutSource.alphaToCoverage ? 0.5 : cutoutSource.alphaTest) : 0,
 			});
 			const distance = new MeshDistanceMaterial({
-				map: cutoutSource.map ?? null,
-				alphaMap: cutoutSource.alphaMap ?? null,
-				alphaTest: cutoutSource.alphaToCoverage ? 0.5 : cutoutSource.alphaTest,
+				map: cutoutSource?.map ?? null,
+				alphaMap: cutoutSource?.alphaMap ?? null,
+				alphaTest: cutoutSource ? (cutoutSource.alphaToCoverage ? 0.5 : cutoutSource.alphaTest) : 0,
 			});
 			mesh.customDepthMaterial = depth;
 			mesh.customDistanceMaterial = distance;
@@ -179,7 +241,12 @@ export class FurnitureBatch {
 					if (!source) return;
 
 					const active = shadowMaterial as MeshDepthMaterial | MeshDistanceMaterial;
-					if (hasShadowCutoutOrDisplacement(source)) {
+					if (!slotCastsShadow[index]) {
+						active.map = null;
+						active.alphaMap = null;
+						active.alphaTest = 2;
+						if ('displacementMap' in active) active.displacementMap = null;
+					} else if (hasShadowCutoutOrDisplacement(source)) {
 						const standard = source as MeshStandardMaterial;
 						active.map = standard.map ?? null;
 						active.alphaMap = standard.alphaMap ?? null;
@@ -257,7 +324,7 @@ export class FurnitureBatch {
 
 		const uniqueKeys = new Set(slotKeys.map((key) => key ?? 'plain'));
 		const hasHbc = slotKeys.some((key) => key?.includes('hbc-decimal'));
-		if (uniqueKeys.size === 1) {
+		if (uniqueKeys.size === 1 && allCastShadow) {
 			const onlyKey = uniqueKeys.values().next().value!;
 			const source = materials[0]!;
 			const depthRecipe = getRecipe(onlyKey, false, source);
@@ -269,13 +336,31 @@ export class FurnitureBatch {
 			if (!hasHbc) return mesh;
 		}
 
+		const lastPaperSignature = new WeakMap<Material, string>();
 		mesh.onBeforeShadow = (_renderer, _object, _camera, _shadowCamera, _geometry, depth, group) => {
 			const index = (group as unknown as { materialIndex?: number })?.materialIndex ?? 0;
 			const source = materials[index];
 			if (!source) return;
 
-			const key = slotKeys[index] ?? 'plain';
-			if (hasHbc && key.includes('hbc-decimal')) {
+			const active = depth as MeshDepthMaterial | MeshDistanceMaterial;
+			const casts = slotCastsShadow[index] ?? true;
+			const key = casts ? (slotKeys[index] ?? 'plain') : 'plain';
+			if (!casts) {
+				active.map = null;
+				active.alphaMap = null;
+				active.alphaTest = 2;
+				if ('displacementMap' in active) active.displacementMap = null;
+			} else {
+				const standard = source as MeshStandardMaterial;
+				const cutout = hasShadowCutoutOrDisplacement(source);
+				const keepMaps = cutout || key !== 'plain';
+				active.map = keepMaps ? (standard.map ?? null) : null;
+				active.alphaMap = keepMaps ? (standard.alphaMap ?? null) : null;
+				active.alphaTest = cutout ? (source.alphaToCoverage ? 0.5 : source.alphaTest) : 0;
+				if (!cutout && 'displacementMap' in active) active.displacementMap = null;
+			}
+
+			if (casts && hasHbc && key.includes('hbc-decimal')) {
 				const surface = readFurnitureSurfaceExtra(source.userData.surfaceExtra)?.core ??
 					readFurnitureSurface(source.userData.surface);
 				if (surface?.tintDyeParams) shadowTintDye.set(surface.tintDyeParams[0], surface.tintDyeParams[1]);
@@ -283,11 +368,17 @@ export class FurnitureBatch {
 
 			const distance = depth === mesh.customDistanceMaterial;
 			const recipe = getRecipe(key, distance, source);
-			if (depth.onBeforeCompile !== recipe.onBeforeCompile) {
+			const recipeChanged = depth.onBeforeCompile !== recipe.onBeforeCompile;
+			if (recipeChanged) {
 				depth.onBeforeCompile = recipe.onBeforeCompile;
 				depth.customProgramCacheKey = recipe.customProgramCacheKey;
-				depth.needsUpdate = true;
 			}
+
+			const disp = 'displacementMap' in active && Boolean(active.displacementMap && active.displacementScale !== 0);
+			const signature = `${key}:${Boolean(active.map)}:${Boolean(active.alphaMap)}:${active.alphaTest > 0}:${disp}`;
+			const prev = lastPaperSignature.get(active);
+			if (recipeChanged || (prev !== undefined && prev !== signature)) active.needsUpdate = true;
+			lastPaperSignature.set(active, signature);
 		};
 		return mesh;
 	}

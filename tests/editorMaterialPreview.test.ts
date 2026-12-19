@@ -72,4 +72,64 @@ describe('mobile static preview', () => {
 			source.dispose(); texture.dispose();
 		}
 	});
+
+	it('clamps UNORM8 albedo and uses diffuse-lit matte shading for paper fur and density clouds', () => {
+		const furSource = new MeshStandardMaterial();
+		furSource.userData.render = { unlit: false, blend: 'masked' };
+		const furPreview: EditorMaterialPreview = {
+			...preview(),
+			color: [3, 3, 3],
+			alpha: [],
+			opacity: 1,
+		};
+		const furTex = new Texture();
+		const furMat = createEditorMaterialPreview(furPreview, { D: furTex }, furSource) as MeshStandardMaterial;
+
+		const cloudSource = new MeshStandardMaterial();
+		cloudSource.userData.render = { unlit: true, blend: 'alpha-composite' };
+		const cloudPreview: EditorMaterialPreview = {
+			...preview(),
+			alpha: [],
+			sampling: {},
+			opacity: 1,
+		};
+		const cloudMat = createEditorMaterialPreview(cloudPreview, {}, cloudSource) as MeshStandardMaterial;
+
+		try {
+			expect(furMat).toBeInstanceOf(MeshStandardMaterial);
+			expect(furMat.roughness).toBe(0.88);
+			expect(furMat.color.toArray()).toEqual([1, 1, 1]);
+			const furShader = compile(furMat);
+			expect(furShader.uniforms.editorSpecular!.value).toBe(0.25);
+			expect(furShader.fragmentShader).toContain('float editorFurShoulder = 1.0 / (1.0 + 0.55 * max(editorFurLuma - 0.35, 0.0));');
+			expect(furShader.fragmentShader).toContain('diffuseColor.rgb = clamp(editorFurBase * (editorFurCore * editorFurShoulder), 0.0, 1.0);');
+
+			expect(cloudMat).toBeInstanceOf(MeshStandardMaterial);
+			expect(cloudMat.roughness).toBe(0.95);
+			expect(cloudMat.opacity).toBeCloseTo(0.65);
+			const cloudShader = compile(cloudMat);
+			expect(cloudShader.uniforms.editorSpecular!.value).toBe(0);
+			expect(cloudShader.fragmentShader).toContain('float editorCloudCore = mix(0.24, 0.35, pow(1.0 - editorCloudNV, 1.8));');
+			expect(cloudShader.fragmentShader).toContain('diffuseColor.rgb = clamp(pow(max(editorCloudBase, vec3(0.0001)), vec3(1.32)) * editorCloudCore, 0.0, 1.0);');
+			expect(cloudMat.customProgramCacheKey()).toContain('editor-material-6:');
+
+			const fallbackSource = new MeshStandardMaterial();
+			fallbackSource.userData.render = { unlit: false, blend: 'masked' };
+			const fallbackMat = createEditorMaterialPreview(preview(), { D: furTex }, fallbackSource) as MeshStandardMaterial;
+			try {
+				const fallbackShader = compile(fallbackMat);
+				expect(fallbackShader.uniforms.editorSpecular!.value).toBe(0.35);
+				expect(fallbackShader.fragmentShader).toContain('diffuseColor.rgb = editorBase * mix(0.45, 1.0, smoothstep(0.0, 0.14, editorBaseLuma));');
+			} finally {
+				fallbackMat.dispose();
+				fallbackSource.dispose();
+			}
+		} finally {
+			furMat.dispose();
+			cloudMat.dispose();
+			furSource.dispose();
+			cloudSource.dispose();
+			furTex.dispose();
+		}
+	});
 });

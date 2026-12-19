@@ -8,9 +8,16 @@ describe('single-layer water illumination transport', () => {
 		const actual = waterVolumeLights(original);
 		const shadow = 'directLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap';
 		expect(actual.indexOf('waterDirectionalScatter +=')).toBeGreaterThan(actual.indexOf(shadow));
+		expect(actual.indexOf('waterDirectSun +=')).toBeGreaterThan(actual.indexOf(shadow));
 		expect(actual.split('getShadow(').length).toBe(original.split('getShadow(').length);
 		expect(actual.split('RE_Direct(').length).toBe(original.split('RE_Direct(').length);
 		expect(actual.split('waterDirectionalScatter +=').length).toBe(2);
+		expect(actual.split('waterDirectSun +=').length).toBe(2);
+
+		const sunOnly = waterVolumeLights(original, false);
+		expect(sunOnly.split('waterDirectSun +=').length).toBe(2);
+		expect(sunOnly).not.toContain('waterDirectionalScatter');
+		expect(sunOnly).not.toContain('waterSchlickPhase');
 	});
 
 	it('leaves point, spot, area and indirect light sampling intact', () => {

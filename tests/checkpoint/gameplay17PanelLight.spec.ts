@@ -25,7 +25,7 @@ describe('Gameplay17 panel', () => {
 
 		expect(shader.fragmentShader).toContain('texture2D(miscT,vMiscUV0)');
 		expect(shader.fragmentShader).toContain('texture2D(miscT1,vMiscUV1)');
-		expect(shader.fragmentShader).toContain('miscEmission += diffuseColor.rgb * panelLightColor');
+		expect(shader.fragmentShader).toContain('miscEmission += diffuseColor.rgb * panelLightColor * (gl_FrontFacing ? 0.35 : 0.0) * RECIPROCAL_PI;');
 		expect(shader.uniforms.panelLightColor?.value).toMatchObject({ x: 7, y: 5, z: 5.5 });
 		expect(shader.uniforms.miscT?.value).toHaveProperty('colorSpace', SRGBColorSpace);
 		expect(shader.uniforms.miscT1?.value).toHaveProperty('colorSpace', SRGBColorSpace);

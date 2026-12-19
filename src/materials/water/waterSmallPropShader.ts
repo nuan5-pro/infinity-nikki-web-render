@@ -8,10 +8,12 @@ import {
 	NoColorSpace,
 	RepeatWrapping,
 	SRGBColorSpace,
+	Vector3,
 	Vector4,
 	type Texture,
 } from 'three';
 import { nativeWorldFrameGLSL } from '../nativeWorldFrame.js';
+import { sampleEnvironmentTint } from '../../runtime/environmentLighting.js';
 import { materialTime, notifyMaterialAnimated } from '../../runtime/materialClock.js';
 
 interface WaterTexture {
@@ -111,6 +113,7 @@ varying vec3 vWSPPosition, vWSPNormal, vWSPWorld;
 varying vec2 vWSPUV;
 uniform sampler2D wspNormal, wspCube;
 uniform float wspTime, wspCubeScale, wspProxyDepth;
+uniform vec3 wspEnvTint;
 float wspPow(float value, float exponent) { return value > 0.0 ? pow(value, exponent) : 0.0; }
 vec3 wspDecode(vec2 uv) {
   vec2 rg=texture2D(wspNormal,uv).rg*2.0-1.0;
@@ -148,13 +151,19 @@ float cube=texture2D(wspCube,cubeUV).r*wspCubeScale;
 float fresnel=wspPow(max(abs(1.0-max(dot(geometric,view),0.0)),.0001),wspCubeMap_Fresnel);
 // Apply linear contrast remap around 0.5 before depth tinting.
 cube=clamp(cube*fresnel*(1.0+2.0*wspCubeMap_Contrast)-wspCubeMap_Contrast,0.0,1.0);
-float deep=clamp(wspPow(wspProxyDepth/wspDeepDepthScale,wspDepthDeepHardness),0.0,1.0);
+// Use a realistic shallow-prop depth floor when proxyDepth is tiny relative to EdgeDepthScale.
+float effDepth=max(wspProxyDepth,min(wspEdgeDepthScale*0.08,12.0));
+float deep=clamp(wspPow(effDepth/wspDeepDepthScale,wspDepthDeepHardness),0.0,1.0);
 vec3 body=mix(wspColor_Shallow.rgb,wspColor_Deep.rgb,deep);
 body+=cube*wspCubeMap_Tint.rgb*wspCubeMap_Tint.a;
-// The native colour path multiplies edge depth before ordinary alpha blending.
-float edge=clamp(wspPow(wspProxyDepth/wspEdgeDepthScale,wspEdgeHardness),0.0,1.0);
-diffuseColor.rgb=body*wspBrightness_Day*edge;
-diffuseColor.a=clamp(edge*wspOpacity,0.0,1.0);
+// UE5 M_Water_SmallProp multiplies emitted colour by edge fade before alpha blending,
+// and dims smoothly toward Brightnss-Night when sky luminance drops at night.
+float edge=clamp(wspPow(effDepth/wspEdgeDepthScale,wspEdgeHardness),0.0,1.0);
+float envLuma=dot(wspEnvTint,vec3(0.2126,0.7152,0.0722));
+vec3 envChroma=wspEnvTint/max(envLuma,0.001);
+float todScale=mix(0.24,0.68,smoothstep(0.06,0.55,envLuma));
+diffuseColor.rgb=body*wspBrightness_Day*edge*envChroma*todScale;
+diffuseColor.a=clamp(max(edge*wspOpacity,0.85*min(wspOpacity,1.0)),0.0,1.0);
 }
 `;
 
@@ -169,11 +178,15 @@ export function createWaterSmallPropMaterial(config: FurnitureWaterSmallProp, te
 		transparent: true,
 		depthWrite: false,
 		side: DoubleSide,
+		polygonOffset: true,
+		polygonOffsetFactor: -1,
+		polygonOffsetUnits: -2,
 	});
 	material.forceSinglePass = true;
 	material.userData.waterSmallProp = config;
 
 	const time = { value: 0 };
+	const envTint = { value: new Vector3(1, 1, 1) };
 	const bound: Record<string, Texture> = {};
 	for (const role of ['N', 'O']) {
 		const source = config.textures[role]!;
@@ -206,8 +219,9 @@ export function createWaterSmallPropMaterial(config: FurnitureWaterSmallProp, te
 		config.colors.NormalFlowDirection!.some((value) => value !== 0);
 
 	material.addEventListener('dispose', () => Object.values(bound).forEach((texture) => texture.dispose()));
-	material.onBeforeRender = (renderer, _scene, _camera, _geometry, object) => {
+	material.onBeforeRender = (renderer, scene, _camera, _geometry, object) => {
 		time.value = materialTime(renderer);
+		sampleEnvironmentTint(renderer, scene, envTint.value);
 		if (animated && object.visible && !renderer.getRenderTarget()) notifyMaterialAnimated(renderer);
 	};
 	material.onBeforeCompile = (shader) => {
@@ -216,6 +230,7 @@ export function createWaterSmallPropMaterial(config: FurnitureWaterSmallProp, te
 		shader.uniforms.wspTime = time;
 		shader.uniforms.wspCubeScale = { value: config.textures.O!.rgbScale };
 		shader.uniforms.wspProxyDepth = { value: config.proxyDepth };
+		shader.uniforms.wspEnvTint = envTint;
 		for (const key of scalars) shader.uniforms[uniformName(key)] = { value: config.scalars[key] };
 
 		for (const key of colors)
@@ -254,6 +269,6 @@ vWSPWorld=vec3(wspWorld.x,-wspWorld.y,wspWorld.z);`,
 			.replace('#include <common>', `#include <common>\n${uniforms}\n${declarations}`)
 			.replace('#include <color_fragment>', `#include <color_fragment>\n${colorCore}`);
 	};
-	material.customProgramCacheKey = () => 'water-small-prop-rnm-cube-edge-v1';
+	material.customProgramCacheKey = () => 'water-small-prop-rnm-cube-edge-v6';
 	return material;
 }

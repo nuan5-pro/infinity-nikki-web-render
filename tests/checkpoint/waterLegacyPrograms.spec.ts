@@ -110,13 +110,19 @@ describe('legacy water program isolation', () => {
 
 			material.onBeforeCompile(shader as Parameters<typeof material.onBeforeCompile>[0], undefined as never);
 			expect(shader.vertexShader + shader.fragmentShader).not.toContain('waterSLWStatic');
-			expect(shader.fragmentShader).not.toMatch(/waterHasScene|waterSceneDepth|waterSceneColor|waterOpticalPath/);
+			expect(shader.fragmentShader).not.toMatch(/waterHasScene|waterSceneDepth|waterSceneColor/);
 			expect(shader.fragmentShader).toContain('#include <colorspace_fragment>');
 			expect(shader.fragmentShader).toContain('#include <tonemapping_fragment>');
 			expect(material.transparent).toBe(true);
 			expect(material.depthWrite).toBe(false);
 			material.dispose();
 		}
+
+		const defaultSlw = createWaterMaterial({ ...legacyWaterConfig(), core: 'default', family: 'single-layer-water' }, texture, texture);
+		const defaultTrans = createWaterMaterial({ ...legacyWaterConfig(), core: 'default', family: 'translucent-water' }, texture, texture);
+		expect(defaultSlw.customProgramCacheKey()).not.toBe(defaultTrans.customProgramCacheKey());
+		defaultSlw.dispose();
+		defaultTrans.dispose();
 
 		texture.dispose();
 	});

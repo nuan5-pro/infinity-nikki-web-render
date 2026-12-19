@@ -1,6 +1,7 @@
 import {
 	Float32BufferAttribute,
 	MeshBasicMaterial,
+	MeshStandardMaterial,
 	NoColorSpace,
 	SRGBColorSpace,
 	Vector2,
@@ -9,6 +10,7 @@ import {
 	type BufferGeometry,
 	type Texture,
 } from 'three';
+import { sampleEnvironmentTint } from '../../runtime/environmentLighting.js';
 
 export const BOTTLE_POSITION_ATTRIBUTE = 'bottlePosition';
 
@@ -226,8 +228,11 @@ export function createGlassMaterial(
 	glass: FurnitureGlass,
 	diffuse: Texture | null,
 	orm: Texture | null,
-): MeshBasicMaterial {
+): MeshBasicMaterial | MeshStandardMaterial {
 	const opaqueHome = glass.colorMode === 'stained-home-opaque';
+	const litTranslucency =
+		glass.colorMode === 'lit-preview' || glass.colorMode === 'lit-reflection-preview';
+	const litPbr = opaqueHome || litTranslucency;
 	const writesDepth = isOpaqueEquivalentGlass(glass);
 	const transmitsScene = glass.colorMode === 'scene' && glass.baseBlend < 1;
 	if (opaqueHome && (!diffuse || !orm || !glass.stainedHome)) {
@@ -253,35 +258,48 @@ export function createGlassMaterial(
 
 	const diffuseMap = retainTexture(diffuse, 0);
 	const packedMap = retainTexture(orm, 2);
-	const material = new MeshBasicMaterial({
-		map: diffuseMap,
-		transparent: !opaqueHome,
-		opacity: Math.max(0, Math.min(1, glass.opacity)),
-		depthWrite: writesDepth,
-		forceSinglePass: opaqueHome,
-		premultipliedAlpha: transmitsScene,
-	});
+	const material = litPbr
+		? new MeshStandardMaterial({
+			map: diffuseMap,
+			transparent: !opaqueHome,
+			opacity: Math.max(0, Math.min(1, glass.opacity)),
+			depthWrite: writesDepth,
+			forceSinglePass: opaqueHome,
+			roughness: opaqueHome ? 0.2 : 0.3,
+			metalness: 0,
+		})
+		: new MeshBasicMaterial({
+			map: diffuseMap,
+			transparent: true,
+			opacity: Math.max(0, Math.min(1, glass.opacity)),
+			depthWrite: writesDepth,
+			forceSinglePass: false,
+			premultipliedAlpha: transmitsScene,
+		});
 	material.color.setRGB(...glass.color);
 	material.userData.glass = glass;
 	material.addEventListener('dispose', () => ownedTextures.forEach((texture) => texture.dispose()));
 
+	const envScale = { value: new Vector3(1, 1, 1) };
 	const bottleCoordinatesReady = { value: false };
-	if (glass.colorMode === 'closed-liquid') {
-		let reportedMissingCoordinates = false;
-		material.onBeforeRender = (_renderer, _scene, _camera, geometry) => {
-			const coordinates = geometry.getAttribute(BOTTLE_POSITION_ATTRIBUTE);
-			bottleCoordinatesReady.value =
-				coordinates?.itemSize === 4 &&
-				coordinates.count === geometry.getAttribute('position')?.count;
-			if (!bottleCoordinatesReady.value && !reportedMissingCoordinates) {
-				console.warn('[ModelManager][Glass] closed liquid requires original source-model bottlePosition coordinates');
-				reportedMissingCoordinates = true;
-			}
-		};
-	}
+	let reportedMissingCoordinates = false;
+	material.onBeforeRender = (renderer, scene, _camera, geometry) => {
+		sampleEnvironmentTint(renderer, scene, envScale.value);
+		if (glass.colorMode !== 'closed-liquid') return;
+
+		const coordinates = geometry.getAttribute(BOTTLE_POSITION_ATTRIBUTE);
+		bottleCoordinatesReady.value =
+			coordinates?.itemSize === 4 &&
+			coordinates.count === geometry.getAttribute('position')?.count;
+		if (!bottleCoordinatesReady.value && !reportedMissingCoordinates) {
+			console.warn('[ModelManager][Glass] closed liquid requires original source-model bottlePosition coordinates');
+			reportedMissingCoordinates = true;
+		}
+	};
 
 	material.onBeforeCompile = (shader) => {
 		shader.uniforms.glassOrmMap = { value: packedMap };
+		shader.uniforms.glassEnvScale = envScale;
 		shader.uniforms.glassOpacity = { value: glass.opacity };
 		shader.uniforms.glassRoughnessScale = { value: glass.roughnessScale };
 		shader.uniforms.glassRoughnessOpacity = { value: glass.roughnessOpacity };
@@ -304,41 +322,58 @@ export function createGlassMaterial(
 		let alpha = attenuatesReflection
 			? 'glassOpacity + glassFresnel * max(glassReflectionOpacity + glassRoughness * glassRoughnessOpacity, 0.0) + glassRoughness * min(glassRoughnessFresnelIntensity, 0.35)'
 			: 'glassOpacity + glassRoughness * glassRoughnessOpacity + glassFresnel * glassReflectionOpacity';
-		let color = `vec3 glassQ = glassBaseBlend * diffuseColor.rgb;
-${
-	glass.colorMode === 'albedo'
-		? `glassQ = mix(glassBrightness * (diffuseColor.rgb - clamp(
+		let color = `${
+			glass.colorMode === 'albedo'
+				? `vec3 glassMix = mix(glassBrightness * (diffuseColor.rgb - clamp(
   diffuseColor.rgb * glassRoughness * glassRoughnessDarken, 0.0, 1.0)), diffuseColor.rgb, glassBaseBlend);`
-		: ''
-}
-// Local colour only. The straight-through scene component uses destination blending.
-vec3 glassColor = diffuseColor.rgb * glassQ;
-glassColor *= 1.0 - (1.0 - glassPacked.r) * glassAoIntensity;
+				: 'vec3 glassMix = diffuseColor.rgb * glassBaseBlend;'
+		}
+vec3 glassBase = diffuseColor.rgb * glassMix;
+float glassReflGate = ${
+	attenuatesReflection
+		? 'max(glassReflectionOpacity + glassRoughness * glassRoughnessOpacity, 0.0)'
+		: 'max(glassReflectionOpacity, 0.0)'
+};
+vec3 glassRefl = vec3(clamp(glassReflGate, 0.0, 1.5) * (1.0 - glassRoughness) * glassFresnel * 0.35);
+vec3 glassColor = (glassBase + glassRefl * (glassMix + vec3(0.12 * (1.0 - glassBaseBlend)))) * (1.0 - (1.0 - glassPacked.r) * glassAoIntensity);
+glassColor *= glassEnvScale;
 #ifdef USE_MAP
 float glassAlbedoAlpha = sampledDiffuseColor.a;
 #else
 float glassAlbedoAlpha = 1.0;
 #endif
 glassColor = clamp(glassColor + glassAlbedoAlpha * glassEmissive, 0.0, 1.0);
-glassColor += glassRoughness * glassRoughnessFresnelIntensity * (glassColor + vec3(glassFresnel));`;
+glassColor += glassRoughness * glassRoughnessFresnelIntensity * (glassColor + 0.19 * vec3(glassFresnel) * glassEnvScale);`;
+		let pbrRoughness = '';
+		let pbrMetalness = '';
+		let pbrEmissive = '';
 		switch (glass.colorMode) {
 		case 'lit-preview':
 		case 'lit-reflection-preview':
 			fresnel = '0.04232 + 0.95768 * pow(max(1.0 - abs(glassDot), 0.0), 5.0)';
-			alpha = 'mix(mix(glassOpacityRange.x, glassOpacityRange.y, glassPacked.r) * glassOpacityFresnel.x, glassOpacityFresnel.y, glassFresnel)';
+			alpha =
+				glass.colorMode === 'lit-reflection-preview'
+					? 'clamp(mix(mix(glassOpacityRange.x, glassOpacityRange.y, glassPacked.r) * glassOpacityFresnel.x, glassOpacityFresnel.y, glassFresnel), 0.0, 1.0) * (gl_FrontFacing ? 1.0 : 0.35)'
+					: 'mix(mix(glassOpacityRange.x, glassOpacityRange.y, glassPacked.r) * glassOpacityFresnel.x, glassOpacityFresnel.y, glassFresnel)';
 			color = `vec3 glassColor = clamp(mix(diffuseColor.rgb, glassDirtColor,
   clamp(glassPacked.r + glassDirtIntensity - 1.0, 0.0, 1.0)), 0.0, 1.0);
-${
-	glass.colorMode === 'lit-reflection-preview'
-		? `glassColor = clamp(glassColor * mix(
-  glassRoughnessRange.x, glassRoughnessRange.y, glassPacked.g), 0.0, 1.0);`
-		: ''
-}`;
+float glassRough = glassRoughnessRange.y > glassRoughnessRange.x
+  ? clamp(mix(glassRoughnessRange.x, glassRoughnessRange.y, glassPacked.g), 0.04, 1.0)
+  : clamp(glassPacked.g, 0.04, 1.0);`;
+			pbrRoughness =
+				glass.colorMode === 'lit-reflection-preview'
+					? 'float roughnessFactor = clamp(glassRough * 0.45, 0.04, 0.45);'
+					: 'float roughnessFactor = glassRough;';
+			pbrMetalness = 'float metalnessFactor = clamp(glassPacked.b, 0.0, 1.0);';
+			pbrEmissive =
+				glass.colorMode === 'lit-reflection-preview'
+					? 'totalEmissiveRadiance += glassEnvScale * mix(0.10, 0.47, glassFresnel) * (1.0 - glassRough * 0.55);'
+					: '';
 			break;
 		case 'stained-preview':
 			fresnel = 'pow(max(abs(1.0 - glassFacing), 0.0001), glassFresnelPower)';
 			alpha = 'mix(glassOpacityRange.x, glassOpacityRange.y, glassFresnel)';
-			color = 'vec3 glassColor = diffuseColor.rgb;';
+			color = 'vec3 glassColor = diffuseColor.rgb * glassEnvScale;';
 			break;
 		case 'stained-home-opaque': {
 			const home = glass.stainedHome!;
@@ -358,7 +393,9 @@ vec3 stainedAlbedo = texture2D(map, stainedUV).rgb;
 vec3 stainedBase = texture2D(glassOrmMap, vGlassUv * stainedHomeUVScale.y).rgb;
 vec3 stainedBody = stainedAlbedo * diffuseColor.rgb * (stainedBase +
   (vec3(1.0) - stainedBase) * stainedAlbedo * stainedHomeBaseLerp);
-vec3 glassColor = clamp(stainedBody, 0.0, 1.0) + max(stainedAlbedo * glassEmissive, vec3(0.0));`;
+vec3 glassColor = clamp(stainedBody, 0.0, 1.0);`;
+			pbrEmissive =
+				'totalEmissiveRadiance += max(stainedAlbedo * glassEmissive, vec3(0.0)) + 0.08 * glassEnvScale * stainedAlbedo;';
 			break;
 		}
 		case 'closed-liquid': {
@@ -382,7 +419,8 @@ vec3 bottleSurface = sampledDiffuseColor.rgb * bottleSurfaceColor;
 #else
 vec3 bottleSurface = bottleSurfaceColor;
 #endif
-vec3 glassColor = clamp(mix(bottleSurface, diffuseColor.rgb, bottleOuter), 0.0, 1.0);`;
+vec3 glassColor = (clamp(mix(bottleSurface, diffuseColor.rgb, bottleOuter), 0.0, 1.0) +
+  0.10 * bottleSurface * pow(max(1.0 - glassFacing, 0.0), 2.5)) * glassEnvScale;`;
 			break;
 		}
 		}
@@ -405,10 +443,14 @@ void main() {`,
 			.replace(
 				'#include <begin_vertex>',
 				`#include <begin_vertex>
-#if !defined(USE_ENVMAP) && !defined(USE_SKINNING)
+${
+	litPbr
+		? ''
+		: `#if !defined(USE_ENVMAP) && !defined(USE_SKINNING)
 #include <beginnormal_vertex>
 #include <defaultnormal_vertex>
-#endif
+#endif`
+}
 vGlassNormal = transformedNormal;
 vGlassUv = uv;
 ${glass.colorMode === 'closed-liquid' ? 'vBottlePosition = bottlePosition;' : ''}`,
@@ -424,6 +466,7 @@ vGlassView = -mvPosition.xyz;`,
 				`#include <common>
 ${varyings}
 uniform sampler2D glassOrmMap;
+uniform vec3 glassEnvScale;
 uniform float glassOpacity;
 uniform float glassRoughnessScale;
 uniform float glassRoughnessOpacity;
@@ -478,6 +521,18 @@ diffuseColor.a = clamp(${alpha}, 0.0, 1.0);`,
 			// Removing the built-in sample keeps the entire core at two texture reads.
 			shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', '');
 		}
+		if (pbrRoughness) {
+			shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', pbrRoughness);
+		}
+		if (pbrMetalness) {
+			shader.fragmentShader = shader.fragmentShader.replace('#include <metalnessmap_fragment>', pbrMetalness);
+		}
+		if (pbrEmissive) {
+			shader.fragmentShader = shader.fragmentShader.replace(
+				'#include <emissivemap_fragment>',
+				`#include <emissivemap_fragment>\n${pbrEmissive}`,
+			);
+		}
 		if (transmitsScene) {
 			// Keep surface colour, emission and highlights weighted by the authored coverage.
 			// Only the remaining background weight changes: (1 - A) + A * transmission.
@@ -494,6 +549,6 @@ gl_FragColor.a *= 1.0 - glassTransmission;`,
 		glass.opacity > 0 &&
 		glass.roughnessOpacity < 0;
 	material.customProgramCacheKey = () =>
-		`furniture_glass_v7_${glass.colorMode}_${!!packedMap}_${!!glass.diffuseBC5}_${transmitsScene}_${attenuatesReflection}`;
+		`furniture_glass_v11_${glass.colorMode}_${!!packedMap}_${!!glass.diffuseBC5}_${transmitsScene}_${attenuatesReflection}`;
 	return material;
 }

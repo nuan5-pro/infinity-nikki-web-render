@@ -39,6 +39,9 @@ describe('captured wavy SLW sampling core', () => {
 		expect(waterSLWShader.match(/texture2D\(waterSLWDetailNormal/g)).toHaveLength(2);
 		expect(waterSLWShader).toContain('waterSLWRNM(d2, d1)');
 		expect(waterSLWShader).toContain('displacement.xy * waterSLWVelocity.y');
+		expect(waterSLWShader).toContain('float steepness = clamp(shape.y * 0.25, -0.35, 0.35);');
+		expect(waterSLWShader).toContain('float amplitudeScale = mix(0.5, waterSLWMainHeight, nearWeight) * 0.25;');
+		expect(waterSLWShader).toContain('min(waterSLWDetailIntensity, vec2(1.2))');
 		expect(waterSLWShader).toContain('dot(sourceTBN[0], procedural)');
 		expect(waterSLWShader).not.toMatch(/normalIntensity|FlowIntensity|baseColor|coverage|alpha|WaterBaseColor/);
 	});

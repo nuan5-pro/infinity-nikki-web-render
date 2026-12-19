@@ -172,7 +172,7 @@ describe('source-bound ordinary editor material preview', () => {
 		expect(material.opacity).toBe(0);
 		expect(material.transparent).toBe(true);
 		expect(material.depthWrite).toBe(false);
-		expect(material.visible).toBe(true);
+		expect(material.visible).toBe(false);
 		expect(readEditorMaterialPreview({ ...input, opacity: 1 })).toBeNull();
 
 		const {

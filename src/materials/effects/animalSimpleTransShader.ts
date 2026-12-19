@@ -306,7 +306,7 @@ vec3 animalPCG16(ivec3 cell) {
 #if defined(ANIMAL_PATTERN_GLINT) || defined(ANIMAL_GLINT_COVERAGE)
 uniform vec3 animalPrimaryColor;
 #endif
-#ifdef ANIMAL_PATTERN_GLINT
+#ifdef ANIMAL_PATTERN
 uniform vec3 animalSceneSH[9];
 vec3 animalIrradiance(vec3 normal) {
   vec3 n=normalize(transpose(mat3(viewMatrix))*normal);
@@ -443,6 +443,9 @@ float edgeCoverage=pow(edgeBase+.01,-aOpacity_EdgeRange);
  // The pattern's RGB still receives scene irradiance when its alpha suppresses emission.
  vec3 litBase=clamp(base+coating,0.0,1.0)*animalIrradiance(normal)*RECIPROCAL_PI;
  diffuseColor.rgb*=litBase+max(emission,vec3(0));
+ #elif defined(ANIMAL_PATTERN)
+ vec3 litBase=clamp(base,0.0,1.0)*animalIrradiance(normal)*RECIPROCAL_PI+0.15*pow(edge,3.0)*animalIrradiance(reflected)*RECIPROCAL_PI;
+ diffuseColor.rgb*=litBase+max(emission,vec3(0));
  #else
  diffuseColor.rgb*=max(emission,vec3(0));
  #endif
@@ -493,8 +496,9 @@ export function createAnimalSimpleTransMaterial(profile: FurnitureAnimalSimpleTr
 	});
 	const patternGlints = profile.variant === 'pattern-glints';
 	const coverageGlints = profile.variant === 'pattern-glints-coverage';
+	const usesPattern = profile.variant !== 'glow' && !coverageGlints;
 	const glints = profile.variant === 'glow' || patternGlints || coverageGlints;
-	if (profile.variant !== 'glow' && !coverageGlints) material.defines = { ANIMAL_PATTERN: '' };
+	if (usesPattern) material.defines = { ANIMAL_PATTERN: '' };
 	if (profile.variant === 'pattern' || coverageGlints) (material.defines ??= {}).ANIMAL_TWO_SIDED = '';
 	if (glints) (material.defines ??= {}).ANIMAL_GLINT = '';
 	if (patternGlints) material.defines!.ANIMAL_PATTERN_GLINT = '';
@@ -524,14 +528,14 @@ export function createAnimalSimpleTransMaterial(profile: FurnitureAnimalSimpleTr
 				.transformDirection(camera.matrixWorldInverse);
 			if (patternGlints || coverageGlints) primaryColor.value.fromArray(lighting.primaryColor);
 		}
-		if (patternGlints) irradiance.value = getSceneIrradiance(renderer, scene, camera);
+		if (usesPattern) irradiance.value = getSceneIrradiance(renderer, scene, camera);
 	};
 	const uvKey = [...profile.requiredUv].sort().join(',');
-	material.customProgramCacheKey = () => `animal-simple-trans-${profile.variant}-color-core-7:${uvKey}`;
+	material.customProgramCacheKey = () => `animal-simple-trans-${profile.variant}-color-core-8:${uvKey}`;
 	material.onBeforeCompile = (shader) => {
 		if (glints) shader.uniforms.animalGlintLightDirection = glintDirection;
 		if (patternGlints || coverageGlints) shader.uniforms.animalPrimaryColor = primaryColor;
-		if (patternGlints) shader.uniforms.animalSceneSH = irradiance;
+		if (usesPattern) shader.uniforms.animalSceneSH = irradiance;
 		let uniforms = '';
 		for (const key of active.scalars) {
 			const name = parameter(key);

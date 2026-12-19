@@ -270,7 +270,7 @@ uniform vec4 extraAOChannel;
 uniform vec3 extraRainbowColor;
 uniform vec4 extraRainbowParams;
 uniform float extraRainbowReverse;
-vec2 extraNativeNormalXY;`,
+vec2 extraNativeNormalXY = vec2(0.0);`,
 		);
 		// N retains the old Go glTF-G transport; N1 is raw native RG. Undo N's
 		// storage conversion before the native blend, then reflect the combined
@@ -305,7 +305,8 @@ ${normalMarker}`,
 			// coordinates so this basis follows roll without an extra world matrix.
 			const rainbowCode = `
 vec3 extraView = isOrthographic ? vec3(0.0, 0.0, 1.0) : normalize(vViewPosition);
-vec3 extraRight = normalize(cross(extraView, vec3(0.0, 1.0, 0.0)));
+vec3 extraRightRaw = cross(-extraView, vec3(0.0, 1.0, 0.0));
+vec3 extraRight = dot(extraRightRaw, extraRightRaw) > 1e-8 ? normalize(extraRightRaw) : vec3(1.0, 0.0, 0.0);
 vec3 extraUp = normalize(cross(-extraView, extraRight));
 vec3 extraReflected = reflect(-extraView, normal);
 vec2 extraRainbowUv = vec2(dot(extraReflected, extraRight), -dot(extraReflected, extraUp)) * 0.5;
@@ -324,6 +325,6 @@ diffuseColor.rgb = clamp(mix(furnitureSurfaceBase, extraRainbowColorSample, extr
 			shader.fragmentShader = shader.fragmentShader.replace(marker, `${rainbowCode}\n${marker}`);
 		}
 	};
-	material.customProgramCacheKey = () => `${coreCacheKey}_extra_v2_${!!surface.detail}_${!!surface.rainbow}_${!!surface.auxAO}_uv${activeUvMask}`;
+	material.customProgramCacheKey = () => `${coreCacheKey}_extra_v3_${!!surface.detail}_${!!surface.rainbow}_${!!surface.auxAO}_uv${activeUvMask}`;
 	material.needsUpdate = true;
 }

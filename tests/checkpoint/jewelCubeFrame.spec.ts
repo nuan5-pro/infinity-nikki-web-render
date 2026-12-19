@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DataTexture, ShaderLib, type WebGLRenderer } from 'three';
+import { DataTexture, MeshStandardMaterial, ShaderLib, type WebGLRenderer } from 'three';
 import { createJewelMaterial, type FurnitureJewel } from '../../src/materials/jewel/jewelShader.js';
 import { nativeWorldFrameGLSL } from '../../src/materials/nativeWorldFrame.js';
 
@@ -152,5 +152,58 @@ describe('jewel panorama final world frame', () => {
 		expect(material.customProgramCacheKey()).toContain('N1=N');
 		material.dispose();
 		source.dispose();
+	});
+
+	it('uses lit PBR with hue-preserving compression for opaque-crystal-cube and jewelry-matcap, and alpha channel for jewelry-r-a', () => {
+		const baseConfig: FurnitureJewel = {
+			family: 'opaque-crystal-cube',
+			requiredUv: [0],
+			alphaMode: 'constant',
+			blend: 'opaque',
+			alphaCutoff: 0,
+			scalars: {},
+			colors: {},
+			textures: {},
+		};
+		const compileStd = (material: ReturnType<typeof createJewelMaterial>) => {
+			const shader = {
+				vertexShader: ShaderLib.standard.vertexShader,
+				fragmentShader: ShaderLib.standard.fragmentShader,
+				uniforms: {},
+			} as Parameters<typeof material.onBeforeCompile>[0];
+			material.onBeforeCompile(shader, {} as WebGLRenderer);
+			return shader.fragmentShader;
+		};
+
+		const cube = createJewelMaterial(baseConfig, {});
+		const matcap = createJewelMaterial({ ...baseConfig, family: 'jewelry-matcap' }, {});
+		const jewelryRA = createJewelMaterial({ ...baseConfig, family: 'jewelry-ornament', alphaMode: 'jewelry-r-a', blend: 'translucent' }, {});
+		const blueTrans = createJewelMaterial({ ...baseConfig, family: 'blue-crystal-translucent', blend: 'translucent' }, {});
+
+		try {
+			expect(cube).toBeInstanceOf(MeshStandardMaterial);
+			expect(matcap).toBeInstanceOf(MeshStandardMaterial);
+			expect(cube.customProgramCacheKey()).toContain('jewel-native-6:');
+
+			const cubeFrag = compileStd(cube);
+			expect(cubeFrag).toContain('jewelClampPreserveHue');
+			expect(cubeFrag).toContain('body *= mix(vec3(0.42),vec3(1.12),cubeMod/(0.65+cubeMod));');
+			expect(cubeFrag).toContain('vec3 cubeEm = max(emission,vec3(0.0))*0.28;');
+
+			const matcapFrag = compileStd(matcap);
+			expect(matcapFrag).toContain('jJewel_Emissive*0.14');
+			expect(matcapFrag).toContain('matcapEm/(1.0+matcapEmPeak*1.15)');
+
+			const raFrag = compileStd(jewelryRA);
+			expect(raFrag).toContain('secondSample.a');
+
+			const blueFrag = compileStd(blueTrans);
+			expect(blueFrag).toContain('0.22*pow(max(1.0-crystalFacing,0.0),2.8)');
+		} finally {
+			cube.dispose();
+			matcap.dispose();
+			jewelryRA.dispose();
+			blueTrans.dispose();
+		}
 	});
 });

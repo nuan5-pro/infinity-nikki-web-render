@@ -85,11 +85,21 @@ for (const [face, sign] of [[false, 1], [true, 1], [true, 0.2], [true, -0.5], [t
 		assert.equal(shader.uniforms.clothTwoSideSign.value, sign);
 		assert.deepEqual(material.normalScale.toArray(), [1, -1]);
 		assert.deepEqual(source.userData.clothNormalSigns, [1, -1]);
-		assert.doesNotMatch(shader.fragmentShader, /normal \*= faceDirection;/);
 		assert.doesNotMatch(shader.fragmentShader, /tbn\[[01]\] \*= faceDirection;/);
+
+		const normalFlips = shader.fragmentShader.match(/normal \*= faceDirection;/g) ?? [];
+		assert.equal(normalFlips.length, face ? 1 : 0);
+		if (face) {
+			assert.ok(
+				shader.fragmentShader.indexOf('normal *= faceDirection;') <
+					shader.fragmentShader.indexOf('float clothNV'),
+			);
+			assert.doesNotMatch(shader.fragmentShader, /#ifdef USE_NORMALMAP_TANGENTSPACE\nnormal \*= faceDirection;\n#endif/);
+		}
 
 		const factors = shader.fragmentShader.match(/mapN \*= 1\.0 \+ \(faceDirection - 1\.0\) \* clothTwoSideSign;/g) ?? [];
 		assert.equal(factors.length, face ? 1 : 0);
+		assert.match(shader.fragmentShader, /totalEmissiveRadiance = max\(totalEmissiveRadiance, vec3\(0\.0\)\);/);
 		assert.match(material.customProgramCacheKey(), new RegExp(`_${face}$`));
 		material.dispose();
 		source.dispose();
@@ -136,7 +146,8 @@ test('source single-pass preserves both native face factors and one physical dra
 	assert.equal(material.transparent, true);
 	assert.equal(material.depthWrite, false);
 	assert.equal((shader.fragmentShader.match(/normal \*= faceDirection;/g) ?? []).length, 1);
-	assert.match(shader.fragmentShader, /#ifdef USE_NORMALMAP_TANGENTSPACE\nnormal \*= faceDirection;\n#endif/);
+	assert.doesNotMatch(shader.fragmentShader, /#ifdef USE_NORMALMAP_TANGENTSPACE\nnormal \*= faceDirection;\n#endif/);
+	assert.match(shader.fragmentShader, /totalEmissiveRadiance = max\(totalEmissiveRadiance, vec3\(0\.0\)\);/);
 	assert.equal(
 		(
 			shader.fragmentShader.match(/mapN \*= 1\.0 \+ \(faceDirection - 1\.0\) \* clothTwoSideSign;/g) ?? []
@@ -150,6 +161,22 @@ test('source single-pass preserves both native face factors and one physical dra
 		shader.fragmentShader.indexOf('normal *= faceDirection;') <
 			shader.fragmentShader.indexOf('float clothNV'),
 	);
+	material.dispose();
+	source.dispose();
+});
+
+test('advanced cloth converts view distance from meters to UE5 centimeters in clothNearFade', () => {
+	const cloth = { ...fixture(), advanced: true };
+	const source = new MeshStandardMaterial({ side: DoubleSide });
+	const material = createClothMaterial(cloth, null, null, null, null, source);
+	const shader = {
+		vertexShader: ShaderLib.standard.vertexShader,
+		fragmentShader: ShaderLib.standard.fragmentShader,
+		uniforms: {},
+	} as any;
+
+	material.onBeforeCompile(shader, {} as any);
+	assert.match(shader.fragmentShader, /length\(vViewPosition\) \* 100\.0 - 50\.0/);
 	material.dispose();
 	source.dispose();
 });

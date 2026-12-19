@@ -421,7 +421,10 @@ float shadowFactor=clamp(crystalShadow+cCrystal_ShadowEmissive,0.0,1.0);
 vec3 lightColour=max(crystalNativeLightColor,vec3(.12));
 lightColour=mix(lightColour,vec3(dot(lightColour,vec3(.3,.59,.11))),.7);
 lightColour=clamp(lightColour+vec3(cGlobal_IgnoreSunlight),0.0,1.0);
-diffuseColor.rgb=colour*cCrystal_TotalEmissive*lightColour*dayFactor*emissiveMask*shadowFactor;
+vec3 tcRgb=max(colour*cCrystal_TotalEmissive*lightColour*dayFactor*emissiveMask*shadowFactor,vec3(0.0));
+float tcPeak=max(tcRgb.r,max(tcRgb.g,tcRgb.b));
+if(tcPeak>0.35){tcRgb*=(0.35+(tcPeak-0.35)/(1.0+(tcPeak-0.35)*2.2))/tcPeak;}
+diffuseColor.rgb=tcRgb;
 diffuseColor.a=coverage;
 `;
 		let materialBody = body;
@@ -445,6 +448,6 @@ diffuseColor.a=coverage;
 			.replace('#include <alphamap_fragment>', '');
 	};
 	material.customProgramCacheKey = () =>
-		`translucent-crystal-native-4-world-frame-v1:${JSON.stringify(p.requiredUv)}:${typeof lighting.shadow === 'number' ? 'native-runtime-scalar-shadow' : lighting.shadow.programKey}`;
+		`translucent-crystal-native-4-world-frame-v1-tonerolloff:${JSON.stringify(p.requiredUv)}:${typeof lighting.shadow === 'number' ? 'native-runtime-scalar-shadow' : lighting.shadow.programKey}`;
 	return material;
 }

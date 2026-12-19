@@ -151,10 +151,11 @@ float waterSLWHeight(vec2 p, float seconds) {
 vec3 waterSLWDirectional(vec4 wave, vec2 shape, vec2 worldCm, float seconds, float amplitudeScale, out vec3 displacement) {
   float phase = dot(worldCm, wave.xy) * wave.z - seconds * wave.w;
   float height = amplitudeScale * shape.x;
+  float steepness = clamp(shape.y * 0.25, -0.35, 0.35);
   float slope = sin(phase) * height * wave.z;
-  float horizontal = sin(phase) * height * (shape.y / (height * wave.z));
+  float horizontal = sin(phase) * height * (steepness / (height * wave.z));
   displacement = vec3(-horizontal * wave.xy, cos(phase) * height);
-  return normalize(vec3(slope * wave.xy, 1.0 - shape.y * cos(phase)));
+  return normalize(vec3(slope * wave.xy, 1.0 - steepness * cos(phase)));
 }
 vec2 waterSLWWaveUV(vec2 worldCm, vec4 wave, float speed, float seconds) {
   return worldCm * 1e-6 * wave.zw + seconds * speed * wave.xy;
@@ -176,7 +177,7 @@ vec3 waterSLWWaveNormal(vec3 worldCm, vec3 cameraCm, vec3 toCameraUE, mat3 sourc
     big.xy *= waterSLWBigNormal.x;
     big = mix(vec3(0.0, 0.0, 1.0), big, bigWeight);
   }
-  float amplitudeScale = mix(0.5, waterSLWMainHeight, nearWeight);
+  float amplitudeScale = mix(0.5, waterSLWMainHeight, nearWeight) * 0.25;
   vec3 displacement0, displacement1;
   vec3 directional0 = waterSLWDirectional(waterSLWDirectional0, waterSLWDirectionalShape0, worldCm.xy, seconds, amplitudeScale, displacement0);
   vec3 directional1 = waterSLWDirectional(waterSLWDirectional1, waterSLWDirectionalShape1, worldCm.xy, seconds, amplitudeScale, displacement1);
@@ -194,7 +195,8 @@ vec3 waterSLWWaveNormal(vec3 worldCm, vec3 cameraCm, vec3 toCameraUE, mat3 sourc
   vec3 d1 = waterSLWDecodeNormal(texture2D(waterSLWDetailNormal, waterSLWWaveUV(worldCm.xy, waterSLWDetailWave01, waterSLWWaveSpeed.y, seconds)).rg);
   vec3 detail = waterSLWRNM(d2, d1);
   float peak = mix(1.0, waterSLWVelocity.w, clamp(displacement.z * waterSLWVelocity.z, 0.0, 1.0));
-  detail.xy *= mix(waterSLWDetailIntensity.y, waterSLWDetailIntensity.x, nearWeight) * peak;
+  vec2 detailIntensity = min(waterSLWDetailIntensity, vec2(1.2));
+  detail.xy *= mix(detailIntensity.y, detailIntensity.x, nearWeight) * peak;
   vec3 n = normalize(waterSLWRNM(prior, detail));
   n = mix(n, vec3(0.0, 0.0, 1.0), nearWeight * waterSLWNormalFlatten.x);
   n = mix(n, vec3(0.0, 0.0, 1.0), midWeight * waterSLWNormalFlatten.y);

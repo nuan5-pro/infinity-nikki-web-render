@@ -129,7 +129,14 @@ describe('Rock projection editor shader and structural validation', () => {
 			expect(shader.vertexShader).toContain('varying vec4 vLayerWorldPosColor;');
 			expect(shader.vertexShader).toContain('varying vec4 vProjectionSampleN01;');
 			expect(shader.vertexShader).toContain('varying vec4 vProjectionUvOb;');
+			expect(shader.vertexShader).not.toMatch(/uniform\s+sampler2D\s+layered(?:D|D1|N|N1|O|O1)\b/);
+			expect(shader.vertexShader).toContain('uniform vec4 layeredConstD;');
 			expect(shader.fragmentShader).toContain('uniform sampler2D rockTopD2;');
+			const customSamplers = [
+				...(shader.vertexShader.match(/uniform\s+sampler2D\s+\w+/g) ?? []),
+				...(shader.fragmentShader.match(/uniform\s+sampler2D\s+(?:layered\w+|rockTop\w+|rockProjectionCollectionTexture)\b/g) ?? []),
+			];
+			expect(customSamplers.length).toBeLessThanOrEqual(8);
 			expect(shader.fragmentShader).toContain('mapN.y = -mapN.y;');
 			expect(shader.fragmentShader).not.toContain('mapN.y *= -vLayerWorldParity');
 
@@ -150,6 +157,65 @@ describe('Rock projection editor shader and structural validation', () => {
 				material.onBeforeRender({} as WebGLRenderer, new Scene(), new PerspectiveCamera(), geometry, mesh, null as never),
 			).not.toThrow();
 			geometry.dispose();
+		} finally {
+			material.dispose();
+			source.dispose();
+			tex.dispose();
+			disposeRockProjectionCollections(reader);
+		}
+	});
+
+	it('pre-samples constant-UV vertex roles on CPU with RepeatWrapping bilinear and sRGB decode', async () => {
+		const editor = minimalEditorConfig();
+		// Produces uv01 = (0.5, 0.5) -> midpoint of all 4 texels in a 2x2 texture.
+		editor.material[4] = [1, 1, 0, 0];
+		editor.material[5] = [0, 0, 0.75, 0];
+		// Produces uv03 = (0.25, 0.25) -> exact center of texel (0, 0) in a 2x2 texture.
+		editor.material[6] = [8, 8, 0.5, 0];
+		editor.material[7] = [0.5, 0, 0.6, 2];
+
+		const reader: FurnitureResourceReader = {
+			read: async () => new Uint8Array(8),
+			texture: async (_key, load) => load(),
+		};
+		await bindRockProjectionCollection(editor.collection.payload, reader);
+
+		const roles: LayeredRole[] = ['D', 'N', 'O', 'T', 'D1', 'N1', 'O1', 'B', 'C', 'M', 'D2', 'N2', 'O2'];
+		const textures = Object.fromEntries(
+			roles.map((role) => [role, { key: role, slice: -1, srgb: role === 'D' || role === 'D1', mipmaps: true }]),
+		);
+		// 2x2 RGBA: (0,0)=[128,0,0,255], (1,0)=[255,0,0,255], (0,1)=[0,255,0,255], (1,1)=[0,0,255,255]
+		const tex = new DataTexture(new Uint8Array([
+			128, 0, 0, 255, 255, 0, 0, 255,
+			0, 255, 0, 255, 0, 0, 255, 255,
+		]), 2, 2);
+		const inputs: Partial<Record<LayeredRole, Texture>> = Object.fromEntries(roles.map((role) => [role, tex]));
+		const source = new MeshStandardMaterial();
+		const config = { textures, projection: { editor } } as unknown as FurnitureLayered;
+
+		const material = createRockProjectionEditorMaterial(config, inputs, source);
+		try {
+			const shader = {
+				uniforms: {} as Record<string, { value: unknown }>,
+				vertexShader: ShaderLib.standard.vertexShader,
+				fragmentShader: ShaderLib.standard.fragmentShader,
+			};
+			material.onBeforeCompile(shader as never, {} as never);
+
+			const linearHalf = Math.pow(((128 / 255) + 0.055) / 1.055, 2.4);
+			const constD = (shader.uniforms.layeredConstD!.value as { toArray(): number[] }).toArray();
+			const constO = (shader.uniforms.layeredConstO!.value as { toArray(): number[] }).toArray();
+			const constD1 = (shader.uniforms.layeredConstD1!.value as { toArray(): number[] }).toArray();
+
+			// D is sRGB at (0.5, 0.5): average of 4 linear texels
+			expect(constD[0]).toBeCloseTo((linearHalf + 1) / 4, 5);
+			expect(constD[1]).toBeCloseTo(0.25, 5);
+			expect(constD[2]).toBeCloseTo(0.25, 5);
+			// O is linear at (0.5, 0.5): average of 4 raw texels
+			expect(constO[0]).toBeCloseTo((128 / 255 + 1) / 4, 5);
+			// D1 is sRGB at (0.25, 0.25): exact texel (0, 0)
+			expect(constD1[0]).toBeCloseTo(linearHalf, 5);
+			expect(constD1[1]).toBeCloseTo(0, 5);
 		} finally {
 			material.dispose();
 			source.dispose();

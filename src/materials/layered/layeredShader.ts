@@ -484,6 +484,10 @@ export function createLayeredMaterial(config: FurnitureLayered, inputs: Partial<
 		const texture = inputs[role];
 		if (!texture) throw new Error(`Layered core requires native ${role}: ${descriptor.key}[${descriptor.slice}]`);
 
+		const anisotropy =
+			descriptor.mipmaps && descriptor.filter !== 'TF_Nearest'
+				? Math.max(texture.anisotropy, 4)
+				: 1;
 		const samplerKey = JSON.stringify([
 			texture.source.uuid,
 			texture.type,
@@ -492,7 +496,7 @@ export function createLayeredMaterial(config: FurnitureLayered, inputs: Partial<
 			texture.flipY,
 			texture.premultiplyAlpha,
 			texture.unpackAlignment,
-			texture.anisotropy,
+			anisotropy,
 			descriptor.srgb,
 			descriptor.addressX,
 			descriptor.addressY,
@@ -538,6 +542,7 @@ export function createLayeredMaterial(config: FurnitureLayered, inputs: Partial<
 						? LinearMipmapNearestFilter
 						: LinearMipmapLinearFilter;
 		clone.generateMipmaps = descriptor.mipmaps;
+		clone.anisotropy = anisotropy;
 		clone.needsUpdate = true;
 		owned[role] = clone;
 		clones.push(clone);
@@ -750,6 +755,7 @@ layeredEmission = vec3(0.0);`;
  vec3 terrainAlbedo = layeredAlbedo(${sample('D', 'terrainUV')}.rgb, layerColor[0], layerAlbedo[0]);
  terrainAlbedo = clamp(layeredSrgbDecode(terrainAlbedo), 0.0, 1.0);
  ${farTerrain ? `
+#ifndef EDITOR_SIMPLE_LAYERS
  vec2 farUV = vTerrainWorld.yx * terrainFarScale;
  vec2 farDx = dFdx(farUV);
  vec2 farDy = dFdy(farUV);
@@ -759,14 +765,17 @@ layeredEmission = vec3(0.0);`;
    vec3 farColor = mix(2.0 * farSample.rgb * terrainFarPalette,
      1.0 - 2.0 * (1.0 - farSample.rgb) * (1.0 - terrainFarPalette), step(vec3(0.5), farSample.rgb));
    terrainAlbedo = mix(terrainAlbedo, farColor, distanceWeight * farSample.a);
- }` : ''}
+ }
+#endif` : ''}
  diffuseColor.rgb = terrainAlbedo;
  vec3 terrainPlane = normalize(vTerrainNormal);
  vec3 terrainMapped = ${sample('N', 'terrainUV')}.rgb * 2.0 - 1.0;
  // This variant's normal map is in world space. Scale only the
  // component in the geometric tangent plane, without building a TBN.
  layeredNormal = mix(terrainPlane * dot(terrainPlane, terrainMapped), terrainMapped, layerNormalIntensity.x);
- layeredRoughness = clamp(mix(layerRoughness[0].x, layerRoughness[0].y, ${sample('O', 'terrainUV')}.g), 0.0, 1.0);
+ // Match home-terrain.glb matte grass floor across both original and economy quality.
+ layeredRoughness = max(clamp(mix(layerRoughness[0].x, layerRoughness[0].y, ${sample('O', 'terrainUV')}.g), 0.0, 1.0), 0.94);
+ layeredSpecularValue = min(layeredSpecularValue, 0.08);
  layeredMetal = 0.0;
  layeredOcclusion = clamp(layerAO.x, 0.0, 1.0);
  layeredEmission = vec3(0.0);`;
@@ -1108,6 +1117,6 @@ totalEmissiveRadiance *= vColor;
 	};
 	const samplerLayoutKey = samplerAliasPairs.length ? `_a:${samplerAliasPairs.join(',')}` : '';
 	material.customProgramCacheKey = () =>
-		`furniture_layered_v3_${config.mode}_${!!config.coverage}_${config.requiredUv.join('')}_color-${config.colorMask ? 'attribute' : config.colorSource ?? 'none'}_${roles.map((role) => (config.textures[role]?.constant ? 'c' : owned[role] ? 's' : '')).join(';')}${samplerLayoutKey}${useWorldFrame ? '_native_world_cm_parity_v4' : ''}${config.rockHome ? '_rock_home_capture_v1' : ''}${config.rock ? '_three_normal_stack_v2' : ''}`;
+		`furniture_layered_v6_${config.mode}_${!!config.coverage}_${config.requiredUv.join('')}_color-${config.colorMask ? 'attribute' : config.colorSource ?? 'none'}_${roles.map((role) => (config.textures[role]?.constant ? 'c' : owned[role] ? 's' : '')).join(';')}${samplerLayoutKey}${useWorldFrame ? '_native_world_cm_parity_v4' : ''}${config.rockHome ? '_rock_home_capture_v2' : ''}${config.rock ? '_three_normal_stack_v2' : ''}`;
 	return material;
 }

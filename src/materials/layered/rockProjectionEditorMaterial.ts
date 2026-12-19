@@ -29,11 +29,122 @@ import { nativeWorldFrameGLSL } from '../nativeWorldFrame.js';
 
 const roles: LayeredRole[] = ['D', 'N', 'O', 'T', 'D1', 'N1', 'O1', 'B', 'C', 'M', 'D2', 'N2', 'O2'];
 
-// These 6 roles are sampled exclusively at compiled-zero secondary UVs (uniform-only,
-// zero screen-space derivatives -> mip 0). Sampling them in the vertex shader keeps
-// fragment samplers at 10/16 (well below WebGL2 MAX_TEXTURE_IMAGE_UNITS = 16) and
-// eliminates 6 redundant per-fragment texture fetches.
+// These 6 roles are sampled exclusively at compiled-zero secondary UVs (material-constant,
+// zero screen-space derivatives -> mip 0). Evaluating them on CPU at material creation
+// eliminates all 6 vertex texture samplers so total active samplers (8 fragment + 3 Three
+// built-ins = 11) stay strictly within WebGL2's 16-unit limit.
 const VERTEX_ROLES = new Set<LayeredRole>(['D', 'D1', 'N', 'N1', 'O', 'O1']);
+
+type RGBA = [number, number, number, number];
+
+let sampleCanvasCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null | undefined;
+
+function getSampleContext(): CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null {
+	if (sampleCanvasCtx !== undefined) return sampleCanvasCtx;
+
+	if (typeof OffscreenCanvas !== 'undefined') {
+		sampleCanvasCtx = new OffscreenCanvas(2, 2).getContext('2d', { willReadFrequently: true });
+		return sampleCanvasCtx;
+	}
+
+	if (typeof document !== 'undefined') {
+		const canvas = document.createElement('canvas');
+		canvas.width = 2;
+		canvas.height = 2;
+		sampleCanvasCtx = canvas.getContext('2d', { willReadFrequently: true });
+		return sampleCanvasCtx;
+	}
+
+	sampleCanvasCtx = null;
+	return null;
+}
+
+function srgbToLinear(c: number): number {
+	return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function blendTexels(c00: RGBA, c10: RGBA, c01: RGBA, c11: RGBA, wx: number, wy: number, srgb: boolean): RGBA {
+	const out: RGBA = [0, 0, 0, 0];
+	for (let i = 0; i < 4; i++) {
+		let a = c00[i]!;
+		let b = c10[i]!;
+		let c = c01[i]!;
+		let d = c11[i]!;
+		if (srgb && i < 3) {
+			a = srgbToLinear(a);
+			b = srgbToLinear(b);
+			c = srgbToLinear(c);
+			d = srgbToLinear(d);
+		}
+		const top = a + (b - a) * wx;
+		const bot = c + (d - c) * wx;
+		out[i] = top + (bot - top) * wy;
+	}
+	return out;
+}
+
+function sampleConstantMip0(texture: Texture, u: number, v: number, srgb: boolean): RGBA | null {
+	const image = texture.image as
+		| { data?: ArrayBufferView; width?: number; height?: number; naturalWidth?: number; naturalHeight?: number }
+		| undefined;
+	if (!image) return null;
+
+	const width = image.naturalWidth || image.width || 0;
+	const height = image.naturalHeight || image.height || 0;
+	if (!(width > 0 && height > 0)) return null;
+
+	const fx = u * width - 0.5;
+	const fy = (texture.flipY ? 1 - v : v) * height - 0.5;
+	const i0 = Math.floor(fx);
+	const j0 = Math.floor(fy);
+	const wx = fx - i0;
+	const wy = fy - j0;
+	const x0 = ((i0 % width) + width) % width;
+	const x1 = (x0 + 1) % width;
+	const y0 = ((j0 % height) + height) % height;
+	const y1 = (y0 + 1) % height;
+
+	if (image.data && (image.data instanceof Uint8Array || image.data instanceof Uint8ClampedArray || image.data instanceof Float32Array)) {
+		const data = image.data;
+		const channels = data.length / (width * height);
+		if (!Number.isInteger(channels) || channels < 1 || channels > 4) return null;
+
+		const scale = data instanceof Float32Array ? 1 : 1 / 255;
+		const read = (x: number, y: number): RGBA => {
+			const base = (y * width + x) * channels;
+			return [
+				data[base]! * scale,
+				channels > 1 ? data[base + 1]! * scale : 0,
+				channels > 2 ? data[base + 2]! * scale : 0,
+				channels > 3 ? data[base + 3]! * scale : 1,
+			];
+		};
+		return blendTexels(read(x0, y0), read(x1, y0), read(x0, y1), read(x1, y1), wx, wy, srgb);
+	}
+
+	const ctx = getSampleContext();
+	if (!ctx) return null;
+
+	try {
+		const source = image as CanvasImageSource;
+		ctx.imageSmoothingEnabled = false;
+		ctx.clearRect(0, 0, 2, 2);
+		ctx.drawImage(source, x0, y0, 1, 1, 0, 0, 1, 1);
+		ctx.drawImage(source, x1, y0, 1, 1, 1, 0, 1, 1);
+		ctx.drawImage(source, x0, y1, 1, 1, 0, 1, 1, 1);
+		ctx.drawImage(source, x1, y1, 1, 1, 1, 1, 1, 1);
+		const pixels = ctx.getImageData(0, 0, 2, 2).data;
+		const read = (idx: number): RGBA => [
+			pixels[idx]! / 255,
+			pixels[idx + 1]! / 255,
+			pixels[idx + 2]! / 255,
+			pixels[idx + 3]! / 255,
+		];
+		return blendTexels(read(0), read(4), read(8), read(12), wx, wy, srgb);
+	} catch {
+		return null;
+	}
+}
 
 // Pack all custom varyings (worldPos+colorR, orient+handedness, rawN+O.r, rawT+O1.r,
 // D.rgb+O.g, D1.rgb+O1.g, N.rg+N1.rg, uv0+O.b+O1.b) into 8 vec4 slots so total user
@@ -94,14 +205,35 @@ export function createRockProjectionEditorMaterial(
 
 	const collection = createRockProjectionCollectionTexture(editor.collection.payload);
 	const owned: Partial<Record<LayeredRole, Texture>> = {};
+	const resolvedConstants: Partial<Record<LayeredRole, RGBA>> = {};
+	const uv01: [number, number] = [
+		-0.5 * (editor.material[4]![2]! + editor.material[4]![3]!) + 0.5,
+		-0.5 * (editor.material[5]![0]! + editor.material[5]![1]!) + 0.5,
+	];
+	const uv03: [number, number] = [
+		-0.5 * (editor.material[6]![2]! + editor.material[6]![3]!) + 0.5,
+		-0.5 * (editor.material[7]![0]! + editor.material[7]![1]!) + 0.5,
+	];
 	try {
 		for (const role of roles) {
 			const descriptor = config.textures[role];
 			if (!descriptor) throw new Error(`[RockProjectionEditor] active role ${role} missing`);
-			if (descriptor.constant) continue;
+			if (descriptor.constant) {
+				resolvedConstants[role] = descriptor.constant as RGBA;
+				continue;
+			}
 
 			const input = inputs[role];
 			if (!input) throw new Error(`[RockProjectionEditor] source texture ${role} missing`);
+
+			if (VERTEX_ROLES.has(role)) {
+				const uv = role === 'D' || role === 'N' || role === 'O' ? uv01 : uv03;
+				const sampled = sampleConstantMip0(input, uv[0], uv[1], Boolean(descriptor.srgb));
+				if (sampled) {
+					resolvedConstants[role] = sampled;
+					continue;
+				}
+			}
 
 			const mipmaps = descriptor.mipmaps ?? true;
 			const texture = input.clone();
@@ -123,8 +255,8 @@ export function createRockProjectionEditorMaterial(
 	const material = new MeshStandardMaterial({
 		color: new Color(1, 1, 1),
 		map: null,
-		normalMap: owned.M ?? owned.N,
-		aoMap: owned.C ?? owned.O,
+		normalMap: owned.M ?? owned.N ?? collection,
+		aoMap: owned.C ?? owned.O ?? collection,
 		roughness: 1,
 		metalness: 1,
 		vertexColors: false,
@@ -176,7 +308,7 @@ export function createRockProjectionEditorMaterial(
 	const vertexSample = (role: LayeredRole, uv: string): string => {
 		const descriptor = config.textures[role];
 		if (!descriptor) throw new Error(`[RockProjectionEditor] undeclared consumer ${role}`);
-		if (descriptor.constant) return `layeredConst${role}`;
+		if (resolvedConstants[role]) return `layeredConst${role}`;
 
 		return `textureLod(${samplerName(role)}, ${uv}, 0.0)`;
 	};
@@ -185,7 +317,7 @@ export function createRockProjectionEditorMaterial(
 		Object.assign(shader.uniforms, rockProjectionEditorUniforms(editor));
 		shader.uniforms.rockProjectionCollectionTexture = { value: collection };
 		for (const role of roles) {
-			const constant = config.textures[role]?.constant;
+			const constant = resolvedConstants[role];
 			if (constant) shader.uniforms[`layeredConst${role}`] = { value: new Vector4(...constant) };
 			else if (owned[role]) shader.uniforms[samplerName(role)] = { value: owned[role] };
 		}
@@ -194,7 +326,7 @@ export function createRockProjectionEditorMaterial(
 			roles
 				.filter(filter)
 				.map((role) => {
-					if (config.textures[role]?.constant) return `uniform vec4 layeredConst${role};`;
+					if (resolvedConstants[role]) return `uniform vec4 layeredConst${role};`;
 					if (owned[role]) return `uniform sampler2D ${samplerName(role)};`;
 					return '';
 				})
@@ -297,7 +429,7 @@ diffuseColor.a = 1.0;`,
 			);
 	};
 
-	const samplingKey = roles.map((role) => (config.textures[role]?.constant ? 'c' : 't')).join('');
-	material.customProgramCacheKey = () => `furniture_rock_projection_editor_v7_${maskDetailOnTop ? '1' : '0'}_${samplingKey}`;
+	const samplingKey = roles.map((role) => (resolvedConstants[role] ? 'c' : 't')).join('');
+	material.customProgramCacheKey = () => `furniture_rock_projection_editor_v8_${maskDetailOnTop ? '1' : '0'}_${samplingKey}`;
 	return material;
 }

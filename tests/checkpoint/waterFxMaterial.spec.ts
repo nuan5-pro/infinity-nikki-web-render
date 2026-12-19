@@ -89,6 +89,7 @@ describe('WaterFX material factory contracts', () => {
 			expect(shader.fragmentShader).toContain('#include <colorspace_fragment>');
 			expect(shader.fragmentShader).toContain('cross(fxNativeN,fxNativeT)*vFxTangentSign*fxBitangentSign*vFxDeterminant');
 			expect(shader.fragmentShader).toContain('float fxFaceSign=(gl_FrontFacing ? 1.0 : -1.0)*vFxInstanceDeterminant*fxPrimitiveSign;');
+			expect(shader.fragmentShader).toContain('#ifndef USE_SHADOWMAP\noutgoingLight*=0.72;\n#endif');
 			expect(shader.fragmentShader).toContain('gl_FragColor=vec4(outgoingLight,fxValue.coverage*(1.0-fxHoldout))');
 
 			const geometry = new BufferGeometry();
@@ -180,5 +181,55 @@ describe('WaterFX material factory contracts', () => {
 			...options,
 			lighting: 'source-unlit-proven',
 		}).dispose();
+	});
+
+	it('drives fxTimeOfDay from scene homeDayWeight (defaulting to noon) unless previewTimeOfDay is pinned', () => {
+		const dynamicOptions = { ...options, previewTimeOfDay: undefined };
+		const dynamicMat = createLightweightWaterFxMaterial(fixture(), textures(), dynamicOptions);
+		const dynamicShader = {
+			uniforms: {} as Record<string, { value: unknown }>,
+			vertexShader: ShaderLib.standard.vertexShader,
+			fragmentShader: ShaderLib.standard.fragmentShader,
+		};
+		const pinnedMat = createLightweightWaterFxMaterial(fixture(), textures(), options);
+		const pinnedShader = {
+			uniforms: {} as Record<string, { value: unknown }>,
+			vertexShader: ShaderLib.standard.vertexShader,
+			fragmentShader: ShaderLib.standard.fragmentShader,
+		};
+		const renderer = { getRenderTarget: () => null } as unknown as WebGLRenderer;
+		const geometry = new BufferGeometry();
+		const mesh = new Mesh(geometry, dynamicMat);
+		const camera = new PerspectiveCamera();
+
+		try {
+			dynamicMat.onBeforeCompile(dynamicShader as never, renderer);
+			pinnedMat.onBeforeCompile(pinnedShader as never, renderer);
+			expect(dynamicShader.uniforms.fxTimeOfDay!.value).toBe(0.5);
+			expect(pinnedShader.uniforms.fxTimeOfDay!.value).toBe(0.25);
+
+			const studioScene = new Scene();
+			dynamicMat.onBeforeRender(renderer, studioScene, camera, geometry, mesh, null as never);
+			expect(dynamicShader.uniforms.fxTimeOfDay!.value).toBe(0.5);
+
+			const outdoorScene = new Scene();
+			outdoorScene.userData.homeDayWeight = 0;
+			dynamicMat.onBeforeRender(renderer, outdoorScene, camera, geometry, mesh, null as never);
+			pinnedMat.onBeforeRender(renderer, outdoorScene, camera, geometry, mesh, null as never);
+			expect(dynamicShader.uniforms.fxTimeOfDay!.value).toBe(0);
+			expect(pinnedShader.uniforms.fxTimeOfDay!.value).toBe(0.25);
+
+			outdoorScene.userData.homeDayWeight = 0.5;
+			dynamicMat.onBeforeRender(renderer, outdoorScene, camera, geometry, mesh, null as never);
+			expect(dynamicShader.uniforms.fxTimeOfDay!.value).toBe(0.25);
+
+			outdoorScene.userData.homeDayWeight = 1.5;
+			dynamicMat.onBeforeRender(renderer, outdoorScene, camera, geometry, mesh, null as never);
+			expect(dynamicShader.uniforms.fxTimeOfDay!.value).toBe(0.5);
+		} finally {
+			dynamicMat.dispose();
+			pinnedMat.dispose();
+			geometry.dispose();
+		}
 	});
 });

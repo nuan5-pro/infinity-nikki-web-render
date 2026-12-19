@@ -387,6 +387,8 @@ float foamLiquidPresent = 1.0 - step(foamHeight * foamReflection, 0.01) * clamp(
 vec3 foamCoreRgb = foamOutlineColor * foamOutlineValue + vec3(foamMaskTexel.r * foamWhiteOpacity) +
   foamLiquid * foamLiquidPresent + foamMatcap * foamMaskTexel.g * foamMatcapIntensity;
 vec3 foamSourceEmission = max(foamCoreRgb * foamCoreRgb, vec3(0.0));
+float foamEmitMax = max(foamSourceEmission.r, max(foamSourceEmission.g, foamSourceEmission.b));
+foamSourceEmission *= 0.42 / (1.0 + 0.55 * foamEmitMax);
 diffuseColor.rgb *= clamp(foamBase, 0.0, 1.0);
 float foamCoverage = foamMaskTexel.r * (foamHeight * foamReflection + foamMaskTexel.r * foamWhiteOpacity +
   clamp(dot(foamMatcapDot, foamMatcap * 0.5), 0.0, 1.0)) * foamOpacity;
@@ -396,7 +398,7 @@ diffuseColor.a *= clamp(foamCoverage, 0.0, 1.0);`
 			: `${common}
 vec3 foamAlbedo = min(texture2D(foamD, vFoamUv).rgb, vec3(1.0));
 float foamMaskRed = ${foam.defaultMask ? '1.0' : 'texture2D(foamT, vFoamUv).r'};
-diffuseColor.rgb *= foamAlbedo;
+diffuseColor.rgb *= foamAlbedo * mix(0.76, 0.96, clamp(foamHeight, 0.0, 1.0));
 diffuseColor.a *= clamp(foamMaskRed ${foam.mode === 'volume-emissive' ? '* mix(foamShadowAlpha, 1.0, vFoamMask.g) * vFoamMask.a' : ''}, 0.0, 1.0);`;
 		shader.fragmentShader = shader.fragmentShader
 			.replace('#include <common>', `#include <common>\n${declarations}`)
@@ -412,7 +414,7 @@ diffuseColor.a *= clamp(foamMaskRed ${foam.mode === 'volume-emissive' ? '* mix(f
 				`${
 					surface
 						? 'totalEmissiveRadiance = foamSourceEmission * diffuse;'
-						: 'totalEmissiveRadiance *= foamAlbedo * diffuse;'
+						: 'totalEmissiveRadiance *= foamAlbedo * diffuse * 0.45;'
 				}
 #if defined(USE_COLOR) || defined(USE_COLOR_ALPHA) || defined(USE_INSTANCING_COLOR) || defined(USE_BATCHING_COLOR)
 totalEmissiveRadiance *= vColor.rgb;
@@ -422,6 +424,6 @@ totalEmissiveRadiance *= vColor.rgb;
 		// independent of the native source R/G/A mask. Never enable vertexColors.
 	};
 	material.customProgramCacheKey = () =>
-		`furniture_foam_v1_${foam.mode}_${foam.defaultMask}_${foam.levels.map((level) => level.name).join('_')}_${sampleIds.join('_')}`;
+		`furniture_foam_v2_${foam.mode}_${foam.defaultMask}_${foam.levels.map((level) => level.name).join('_')}_${sampleIds.join('_')}`;
 	return material;
 }

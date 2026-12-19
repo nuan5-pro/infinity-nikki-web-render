@@ -192,12 +192,14 @@ describe('AnimalSimpleTrans source colour core', () => {
 		material.onBeforeCompile(shader, {} as WebGLRenderer);
 		expect(material.defines).toHaveProperty('ANIMAL_PATTERN');
 		expect(shader.uniforms).toHaveProperty('animalN1');
+		expect(shader.uniforms).toHaveProperty('animalSceneSH');
 		expect(shader.uniforms).not.toHaveProperty('animalO1');
 		expect(shader.uniforms).not.toHaveProperty('aGlintColor');
 		expect(shader.fragmentShader).toContain('animalUV(aPattern_UVSelect)');
 		expect(shader.fragmentShader).toContain('patternColor*aPattern_Emissive,patternWeights.w');
 		expect(shader.fragmentShader).toContain('pow(edgeBase+.01,aOpacity_EdgeRange)');
 		expect(shader.fragmentShader).toContain('normal*=gl_FrontFacing?1.0:-1.0');
+		expect(shader.fragmentShader).toContain('clamp(base,0.0,1.0)*animalIrradiance(normal)*RECIPROCAL_PI');
 		expect(material.defines).toHaveProperty('ANIMAL_TWO_SIDED');
 
 		const single = createAnimalSimpleTransMaterial(

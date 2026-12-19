@@ -124,6 +124,49 @@ describe('HomeWallUV primitive transform inputs', () => {
 		expect(shader.vertexShader).not.toContain('attribute vec2 uv3');
 		expect(shader.vertexShader).not.toContain('uv2');
 		expect(material.customProgramCacheKey()).toContain('_uv0');
+		expect(shader.fragmentShader).toContain('vec2 extraNativeNormalXY = vec2(0.0);');
+		material.dispose();
+		tex.dispose();
+	});
+
+	it('uses native -extraView right basis with pole guard for surfaceExtra rainbow matcap', () => {
+		const tex = new Texture();
+		const desc = (key: string, normalEncoding?: 'gltf' | 'native-rg') => ({
+			key,
+			path: `/Game/${key}`,
+			sRGB: key === 'D' || key === 'T1',
+			mipmaps: true,
+			...(normalEncoding ? { normalEncoding } : {}),
+		});
+		const extra: FurnitureSurfaceExtra = {
+			core: { ...surface, family: 'opaque-standard', tintUvBlend: 0, homeUv: undefined },
+			textures: {
+				D: desc('D'),
+				N: desc('N', 'gltf'),
+				O: desc('O'),
+				T1: desc('T1'),
+			},
+			rainbow: {
+				key: 'T1',
+				color: [0.7, 0.7, 0.7],
+				tiling: 1,
+				distortion: 2.2,
+				intensity: 0.1,
+				threshold: 0.7,
+				reverse: 0,
+			},
+		};
+		const material = new MeshStandardMaterial({ map: tex, normalMap: tex });
+		applySurfaceExtraShader(material, extra, tex, null, null, tex, null);
+		const shader = {
+			vertexShader: ShaderLib.standard.vertexShader,
+			fragmentShader: ShaderLib.standard.fragmentShader,
+			uniforms: {},
+		};
+		material.onBeforeCompile(shader, {} as never);
+		expect(shader.fragmentShader).toContain('vec3 extraRightRaw = cross(-extraView, vec3(0.0, 1.0, 0.0));');
+		expect(shader.fragmentShader).toContain('dot(extraRightRaw, extraRightRaw) > 1e-8');
+		expect(material.customProgramCacheKey()).toContain('_extra_v3_');
 		material.dispose();
 		tex.dispose();
 	});

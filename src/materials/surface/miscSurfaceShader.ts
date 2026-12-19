@@ -137,7 +137,8 @@ vec3 miscGlints(vec2 uv, vec3 view, mat3 tbn, vec3 tangentNormal) {
   float facing = miscPow(clamp(dot(n,view),0.0,1.0),miscGlint_ViewRange);
   facing = mix(facing,1.0-facing,miscGlint_InverseViewRange);
   float slope = 1.0-miscPow(dot(tangentNormal.xy,tangentNormal.xy),miscGlint_NormalWeight);
-  return color*mask*max(miscKeyColor,vec3(.12))*max(1.0,miscGlintIntensityInShadow)*spec*facing*slope;
+  vec3 keyColor = clamp(miscKeyColor,vec3(.12),vec3(1.5));
+  return color*mask*keyColor*clamp(miscGlintIntensityInShadow,0.5,1.0)*spec*facing*slope;
 }
 `;
 
@@ -155,7 +156,7 @@ vec3 right = cross(-miscView,vec3(0,1,0));
 right = dot(right,right)>1e-8 ? normalize(right) : vec3(1,0,0);
 vec3 up = normalize(cross(-miscView,right));
 vec2 matcapUV = vec2(dot(reflected,right),-dot(reflected,up))*.5*miscRainbow_Tiling+.5;
-float noH = dot(miscTBN*tangentNormal,normalize(miscView+miscKeyDir));
+float noH = dot(normal,normalize(miscView+miscKeyDir));
 float spec = min(miscPow(noH,miscNoH_Falloff),1.0);
 vec3 shell = mix(shellBase.rgb,texture2D(miscD1,matcapUV).rgb,spec*shellBase.a);
 float along = clamp(uv.x-.5,0.0,1.0);
@@ -173,8 +174,8 @@ miscEmission += spark*miscGlint_TotalEmissiveControl;
 ` : ''}
 diffuseColor.rgb = clamp(shell,0.0,1.0);
 metalnessFactor = channels.b;
-roughnessFactor = channels.r;
-miscAO = channels.g;
+roughnessFactor = channels.g;
+miscAO = channels.r;
 miscSpecular = miscSpecularValue;
 `;
 
@@ -279,7 +280,7 @@ body = mix(body,miscReflectionColor1.rgb*miscReflectionIntensity,fresnel);
 float spec = miscPow(clamp(dot(normal,normalize(miscView+miscKeyDir)),0.0,1.0),miscSpecularRange);
 float shine = miscPow(1.0-abs(dot(miscKeyDir,reflect(-miscView,normal))),miscSpecularWidth);
 shine *= mix(.2,1.0,detail.b)*miscShinningPointIntensity*detail.a;
-body += (vec3(spec+shine)+max(miscKeyColor,vec3(.12))*shine)*miscBlueCrystalSpecularColor.rgb*miscSpecularIntensity;
+body += (vec3(spec+shine)+clamp(miscKeyColor,vec3(.12),vec3(1.5))*shine)*miscBlueCrystalSpecularColor.rgb*miscSpecularIntensity;
 vec3 spark = miscGlints(uv,miscView,miscTBN,tangentNormal);
 miscEmission = body*miscTotalEmissiveIntensity*mix(1.0,1.0-coverage,miscUseBaseColorEmissiveLerp)
   + spark*miscGlint_TotalEmissiveControl;
@@ -322,8 +323,8 @@ vec4 emission0 = texture2D(miscT,vMiscUV0);
 vec4 emission1 = texture2D(miscT1,vMiscUV1);
 miscEmission = max(emission0.rgb*emission0.a*miscEmissiveColor_Tint.rgb
                   + emission1.rgb*emission1.a*miscPattern_EmissiveColor_Tint.rgb,vec3(0.0));
-// Preview the lit print as a diffuse panel under the fixture's full incident light.
-miscEmission += diffuseColor.rgb * panelLightColor * RECIPROCAL_PI;
+// Preview the lit print as a diffuse panel under the fixture's front-side incident light.
+miscEmission += diffuseColor.rgb * panelLightColor * (gl_FrontFacing ? 0.35 : 0.0) * RECIPROCAL_PI;
 `,
 };
 
@@ -382,7 +383,7 @@ export function applyMiscSurfaceShader(
 		keyDir.value.fromArray(lighting.primaryDirection).transformDirection(camera.matrixWorldInverse);
 		keyColor.value.fromArray(lighting.primaryColor);
 	};
-	material.customProgramCacheKey = () => `misc-surface-${profile.variant}-2`;
+	material.customProgramCacheKey = () => `misc-surface-${profile.variant}-3`;
 	material.onBeforeCompile = (shader) => {
 		const colorGlow = profile.variant === 'color-glow';
 		const panelLight = profile.variant === 'gameplay17-panel' ? profile.panelLight : undefined;

@@ -442,7 +442,7 @@ diffuseColor.a = 1.0;`,
 			.replace(
 				'#include <normal_fragment_maps>',
 				`${ShaderChunk.normal_fragment_maps.replace('vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;', normalCore)}
-${cloth.normalOutputFaceSign ? '#ifdef USE_NORMALMAP_TANGENTSPACE\nnormal *= faceDirection;\n#endif' : ''}
+${cloth.normalFaceSign || cloth.normalOutputFaceSign ? 'normal *= faceDirection;' : ''}
 vec3 clothView = isOrthographic ? vec3(0.0, 0.0, 1.0) : normalize(vViewPosition);
 float clothNV = dot(normal, clothView);
 float clothF = max(abs(1.0 - max(clothNV, 0.0)), 0.0001);
@@ -475,7 +475,7 @@ ${cloth.root === 'home' ? 'clothAniso *= mix(diffuseColor.rgb, vec3(1.0), clothA
 ${
 	cloth.advanced
 		? `vec3 clothReflection = mix(clothReflectDark, clothReflectBase, clothAO);
-float clothNearFade = min(1.0 - clamp((length(vViewPosition) - 50.0) / 300.0, 0.0, 1.0) + 0.2, 1.0);
+float clothNearFade = min(1.0 - clamp((length(vViewPosition) * 100.0 - 50.0) / 300.0, 0.0, 1.0) + 0.2, 1.0);
 clothAniso *= clothAnisoColor.rgb * clothReflection * clothNearFade;
 diffuseColor.rgb += clothReflection;`
 		: ''
@@ -501,8 +501,9 @@ ${
 #if NUM_DIR_LIGHTS > 0
 totalEmissiveRadiance += clothShadowBase * clothShadowColor * (1.0 - dot(normal, directionalLights[0].direction));
 #endif
-// Native edge/aniso emission alpha can be negative. Preserve cancellation;
-// display tonemapping happens after reflected + emitted light, not here.
+// Native edge/aniso emission alpha can be negative.
+// Clamp final emissive non-negative to match UE5 BasePass GetMaterialEmissive().
+totalEmissiveRadiance = max(totalEmissiveRadiance, vec3(0.0));
 #if defined(USE_COLOR) || defined(USE_COLOR_ALPHA)
 totalEmissiveRadiance *= vColor.rgb;
 #endif`,
@@ -515,6 +516,6 @@ totalEmissiveRadiance *= vColor.rgb;
 	// Structure, not source IDs, defines the program. Instance scalar/colors live
 	// in uniforms; sample folding/coverage/root are real compiled differences.
 	material.customProgramCacheKey = () =>
-		`cloth_v2_${cloth.root}_${cloth.textureActive.join('_')}_${cloth.fourthRole}_${cloth.palette}_${cloth.advanced}_${cloth.opacitySource}_${cloth.mainUvChannel}_${cloth.maskUvChannel}_${extraUV.has(2)}_${aniso}_${cloth.normalFaceSign ?? 'unproved'}${cloth.normalOutputFaceSign ? '_output-face' : ''}`;
+		`cloth_v4_${cloth.root}_${cloth.textureActive.join('_')}_${cloth.fourthRole}_${cloth.palette}_${cloth.advanced}_${cloth.opacitySource}_${cloth.mainUvChannel}_${cloth.maskUvChannel}_${extraUV.has(2)}_${aniso}_${cloth.normalFaceSign ?? 'unproved'}${cloth.normalOutputFaceSign ? '_output-face' : ''}`;
 	return material;
 }

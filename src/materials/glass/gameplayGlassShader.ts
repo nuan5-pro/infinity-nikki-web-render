@@ -390,9 +390,10 @@ void ggEvaluate() {
 	bgHDR=mix(bgHDR,vec3(ggLuma(bgHDR)),ggSat(1.0-cCrystal_HDR_Background.y));
 	bgHDR=ggHue(bgHDR,cCrystal_HDR_Background.z*6.28318530718)*cCrystal_HDRColorTint_BG.rgb*dot(localN.xy,localN.xy);
 	vec3 panorama=ggCube(reflect(-view,ggNormal));
+	float mirrorFresnel=0.04+0.32*ggPow(1.0-max(dot(ggNormal,view),0.0),3.0);
 	vec3 color=(base-.5)*cBaseColor_EmissiveContrast.rgb+.5;
 	ggBase=clamp(base,0.0,1.0);
-	ggEmission=max(color*cBaseColor_EmissiveIntensity.rgb+.5*base*(mainHDR+bgHDR),vec3(0));
+	ggEmission=max(color*cBaseColor_EmissiveIntensity.rgb+.5*base*(mainHDR+bgHDR)+panorama*mirrorFresnel,vec3(0));
 	ggEmission+=panorama*bump*cBumpPattern_Color_Background.rgb*cBumpPattern_Color_Background.a*sNikki_BumpPatternIntensity;
 	vec3 orm=texture2D(ggO,uv).rgb;
 	ggAO=ggSat(orm.r*cORM_Attribute.r);

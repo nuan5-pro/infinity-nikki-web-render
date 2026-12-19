@@ -28,6 +28,7 @@ import {
 } from '../../src/materials/water/waterSLW.js';
 import {
 	createWaterMaterial,
+	estimateWaterBedDepth,
 	readFurnitureWater,
 	type FurnitureWater,
 } from '../../src/materials/water/waterShader.js';
@@ -82,10 +83,11 @@ function geometry() {
 }
 
 describe('production SLW integration', () => {
-	it('keeps nature-pool flow visible with its radial mask, without zeroing it for missing scene depth', () => {
+	it('applies UE5 depth-attenuated nature-pool dust mask, dielectric surface Fresnel, and single-ray Beer-Lambert optical path', () => {
 		const source: FurnitureWater = {
 			...config(),
 			core: 'nature-pool',
+			metalness: 0.2,
 			slw: undefined,
 			nature: {
 				dustUv: [0.5, 0.5, 0.25, 0.25],
@@ -109,22 +111,68 @@ describe('production SLW integration', () => {
 		const material = createWaterMaterial(source, texture, texture, undefined, texture, texture);
 
 		const shader = {
-			uniforms: {},
+			uniforms: {} as Record<string, { value: unknown }>,
 			vertexShader: ShaderLib.standard.vertexShader,
 			fragmentShader: ShaderLib.standard.fragmentShader,
 		};
 
 		material.onBeforeCompile(shader as never, undefined as never);
-		expect(shader.fragmentShader).toContain('float waterDustMask = waterCircleMask;');
+		expect(material.metalness).toBe(0);
+		expect(shader.uniforms.waterSourceMetalness!.value).toBe(0.2);
+		expect(shader.fragmentShader).toContain('material.specularColorBlended = vec3(waterEffF0);');
+		expect(shader.fragmentShader).toContain('material.specularF90 = clamp(waterEffF0 / 0.0204, 0.25, 1.0);');
+		expect(shader.fragmentShader).toContain('(1.0 - waterSourceMetalness)');
+		expect(shader.fragmentShader).toContain('float waterDepthVert = max(waterSampleBedDepth(vWaterLocalXY, waterEffectiveDepth), 0.0);');
+		expect(shader.fragmentShader).toContain('float waterDepthRay = waterDepthVert / max(waterCos, 0.45);');
+		expect(shader.fragmentShader).toContain('vec3 waterTransEye = exp(-waterDepthRay * waterExtinction);');
+		expect(shader.fragmentShader).toContain('vec3 waterTransmission = waterTransEye;');
+		expect(shader.fragmentShader).toContain(
+			'float waterDustDepthFade = min(waterSafePow(waterDepthVert * waterDustDepth.x, waterDustDepth.y), 1.0);',
+		);
+		expect(shader.fragmentShader).toContain('float waterDustMask = waterCircleMask * waterDustDepthFade * waterNatureEdge;');
 		expect(shader.fragmentShader).toContain(
 			'waterSourceCoverage = clamp(mix(waterSurfaceOpacity.x, waterSurfaceOpacity.y, waterNatureEdge), 0.0, 1.0);',
 		);
 		expect(shader.fragmentShader).toContain('waterCoverage = 1.0 - waterTransmissionScalar;');
 		expect(shader.fragmentShader).not.toContain('waterCoverage = clamp(waterSurfaceOpacity.y');
-		expect(shader.fragmentShader).toContain('(waterDustRgb + waterFlowRgb) * (waterHueRgb + waterFlowRgb) * waterDustMask * waterDustOpacity');
+		expect(shader.fragmentShader).not.toContain('waterRimDepth');
+		expect(shader.fragmentShader).toContain('(waterHueRgb + waterFlowRgb) * (waterDustRgb + waterFlowRgb) * waterDustMask * waterDustOpacity');
 		expect(shader.fragmentShader).toContain('waterSecondPhase');
 		expect(shader.fragmentShader).not.toMatch(/waterSceneDepth|waterHasScene/);
 		expect(material.normalMap).toBeNull();
+		material.dispose();
+	});
+
+	it('uses premultiplied SLW blending and Fresnel-preserving body scatter for core=default single-layer-water', () => {
+		const source: FurnitureWater = {
+			...config(),
+			core: 'default',
+			slw: undefined,
+			absorption: [0, 0, 0],
+			scattering: [0, 0, 0],
+			color: [0.045, 0.095, 0.13],
+			opacity: [0.16, 0.64],
+			coverage: 1,
+			transmittance: 0,
+		};
+		const material = createWaterMaterial(source, null, null);
+		const shader = {
+			uniforms: {} as Record<string, { value: unknown }>,
+			vertexShader: ShaderLib.standard.vertexShader,
+			fragmentShader: ShaderLib.standard.fragmentShader,
+		};
+		material.onBeforeCompile(shader as never, undefined as never);
+		expect(material.blending).toBe(CustomBlending);
+		expect(material.blendSrc).toBe(OneFactor);
+		expect(material.blendDst).toBe(OneMinusSrcAlphaFactor);
+		expect(material.premultipliedAlpha).toBe(true);
+		expect(material.metalness).toBe(0);
+		expect(shader.fragmentShader).toContain('material.specularF90 = clamp(waterEffF0 / 0.0204, 0.25, 1.0);');
+		expect(shader.fragmentShader).toContain('float waterDefaultBodyAlpha = waterOpacity.x * 0.30;');
+		expect(shader.fragmentShader).toContain('vec3 waterDefaultPremult = waterDefaultBody + waterDefaultReflection;');
+		expect(shader.fragmentShader).toContain('#ifndef USE_SHADOWMAP');
+		expect(shader.fragmentShader).toContain('outgoingLight = waterDefaultPremult;');
+		expect(shader.fragmentShader).not.toContain('#include <premultiplied_alpha_fragment>');
 		material.dispose();
 	});
 
@@ -150,7 +198,7 @@ describe('production SLW integration', () => {
 
 		expect(shader.uniforms.waterHasScene).toBeUndefined();
 		expect(shader.fragmentShader).not.toMatch(/waterSceneColor|waterSceneDepth|waterHasScene/);
-		expect(shader.fragmentShader).toContain('waterDestination = waterVisibility * waterTransmission * waterTransmission;');
+		expect(shader.fragmentShader).toContain('waterDestination = waterVisibility * waterTransmission;');
 		expect(shader.fragmentShader).toContain('waterVolumeIncoming * waterScatter * (1.0 - waterFresnel) * waterVisibility');
 		expect(shader.fragmentShader).not.toContain('waterReflection *= waterNativeAlpha;');
 		expect(shader.fragmentShader).toContain('outgoingLight = waterPremultiplied;');
@@ -203,7 +251,7 @@ describe('production SLW integration', () => {
 
 		const basic = { ...config(), slw: undefined };
 		const flat = createWaterMaterial(basic, null, null);
-		expect(flat.customProgramCacheKey()).toContain('furniture_water_v7_slw');
+		expect(flat.customProgramCacheKey()).toContain('furniture_water_v9_slw');
 		flat.dispose();
 	});
 
@@ -221,8 +269,9 @@ describe('production SLW integration', () => {
 		expect(material.normalMap).toBeNull();
 		expect(material.roughnessMap).toBeNull();
 		expect(material.customProgramCacheKey()).toBe(
-			'local_optics_v8_wave_false_caustics_false_furniture_water_slw_v2_slw_true_true_localvf-frame-v1',
+			'local_optics_v27_wave_false_caustics_false_furniture_water_slw_v2_slw_true_true_localvf-frame-v1',
 		);
+		expect(shader.fragmentShader).toContain('vec3 waterReflection = waterDirectSpec * waterHorizonVis + reflectedLight.indirectSpecular * waterSkyReflectScale;');
 		expect(shader.uniforms.waterSLWDetailIntensity!.value).toEqual([11, 1]);
 		expect((shader.uniforms.waterSLWBaseNormal!.value as Texture).wrapS).toBe(RepeatWrapping);
 		expect(shader.vertexShader).toContain('waterSLWWorldMatrix * instanceMatrix');
@@ -301,10 +350,11 @@ describe('production SLW integration', () => {
 		};
 
 		material.onBeforeCompile(shader as Parameters<typeof material.onBeforeCompile>[0], undefined as never);
-		expect(material.customProgramCacheKey()).toContain('local_optics_v8_wave_false_caustics_true_furniture_water_slw_v3_');
+		expect(material.customProgramCacheKey()).toContain('local_optics_v27_wave_false_caustics_true_furniture_water_slw_v3_');
 		expect(shader.fragmentShader).not.toContain('waterLocalBehind');
 		expect(shader.fragmentShader).not.toContain('waterRayDepth');
-		expect(shader.fragmentShader).not.toContain('waterOpticalPath');
+		expect(shader.fragmentShader).toContain('waterDepthRay');
+		expect(shader.fragmentShader).toContain('waterSpecEdge');
 		expect(shader.fragmentShader).toContain('waterCoverage = 1.0 - waterTransmissionScalar;');
 		expect(shader.fragmentShader).toContain('waterNatureColorScaleBehindWater(');
 		expect(shader.fragmentShader).not.toContain('waterCommonCausticsEmission(');
@@ -367,5 +417,44 @@ describe('production SLW integration', () => {
 
 		const incorrectN = n.clone().applyMatrix3(new Matrix3().getNormalMatrix(scaled)).normalize();
 		expect(incorrectN.distanceTo(expectedN.clone().normalize())).toBeGreaterThan(0.1);
+	});
+
+	it('estimates real vertical bed depth from solid geometry under the water footprint while ignoring pedestals and vertical waterfalls', () => {
+		const pool = new BufferGeometry();
+		pool.setAttribute(
+			'position',
+			new Float32BufferAttribute(
+				[
+					0, 0, 100, 200, 0, 100, 200, 200, 100,
+					0, 0, 100, 200, 200, 100, 0, 200, 100,
+					0, 0, 70, 200, 0, 70, 200, 200, 70,
+					0, 0, 70, 200, 200, 70, 0, 200, 70,
+					0, 0, 0, 200, 0, 0, 200, 200, 0,
+					0, 0, 0, 200, 200, 0, 0, 200, 0,
+				],
+				3,
+			),
+		);
+		pool.addGroup(0, 6, 0);
+		pool.addGroup(6, 12, 1);
+		expect(estimateWaterBedDepth(pool, 0, 20)).toBeCloseTo(30, 3);
+		expect(estimateWaterBedDepth(pool, 0, 99)).toBeCloseTo(30, 3);
+		pool.dispose();
+
+		const waterfall = new BufferGeometry();
+		waterfall.setAttribute(
+			'position',
+			new Float32BufferAttribute(
+				[
+					0, 0, 0, 100, 0, 0, 100, 100, 120,
+					0, 0, -20, 100, 0, -20, 100, 100, -20,
+				],
+				3,
+			),
+		);
+		waterfall.addGroup(0, 3, 0);
+		waterfall.addGroup(3, 3, 1);
+		expect(estimateWaterBedDepth(waterfall, 0, 20)).toBe(20);
+		waterfall.dispose();
 	});
 });

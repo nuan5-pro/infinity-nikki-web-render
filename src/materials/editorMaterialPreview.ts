@@ -145,21 +145,56 @@ export function createEditorMaterialPreview(preview: EditorMaterialPreview, slot
 	}
 
 	const render = source.userData.render as { unlit?: boolean; blend?: string } | undefined;
+	const isPaperFurBottom =
+		!render?.unlit &&
+		!preview.omitDynamicOverlay &&
+		render?.blend === 'masked' &&
+		preview.alpha.length === 0 &&
+		Boolean(preview.sampling.D) &&
+		Math.abs(preview.roughness - 0.65) < 1e-4;
+	const isDensityCloud =
+		!preview.omitDynamicOverlay &&
+		!preview.sampling.D &&
+		(render?.blend === 'opaque' || render?.blend === 'alpha-composite');
+	const isFallbackStandard =
+		!render?.unlit &&
+		!preview.omitDynamicOverlay &&
+		!isPaperFurBottom &&
+		!isDensityCloud &&
+		preview.specular === undefined;
+	const effectiveSpecular =
+		preview.specular !== undefined
+			? preview.specular
+			: isDensityCloud
+				? 0
+				: isPaperFurBottom
+					? 0.25
+					: isFallbackStandard
+						? 0.35
+						: undefined;
 	const material =
-		render?.unlit || preview.omitDynamicOverlay
+		(render?.unlit && !isDensityCloud) || preview.omitDynamicOverlay
 			? new MeshBasicMaterial({ map: textures.D ?? null })
 			: new MeshStandardMaterial({
 				map: textures.D ?? null,
 				normalMap: textures.N ?? null,
-				roughness: preview.roughness,
+				roughness: isDensityCloud ? 0.95 : isPaperFurBottom ? 0.88 : preview.roughness,
 				metalness: 0,
 			});
 	material.name = source.name;
 	material.userData = { ...source.userData, editorPreview: preview };
-	material.color = new Color().setRGB(...preview.color);
-	material.opacity = preview.opacity;
+	const colorPeak = isPaperFurBottom ? Math.max(1, ...preview.color) : 1;
+	material.color = new Color().setRGB(
+		preview.color[0] / colorPeak,
+		preview.color[1] / colorPeak,
+		preview.color[2] / colorPeak,
+	);
+	material.opacity = isDensityCloud && render?.blend === 'alpha-composite' ? preview.opacity * 0.65 : preview.opacity;
 	material.side = source.side;
-	material.transparent = preview.omitDynamicOverlay === true || source.transparent;
+	material.transparent =
+		preview.omitDynamicOverlay === true ||
+		(isDensityCloud && render?.blend === 'alpha-composite') ||
+		source.transparent;
 	material.depthWrite = !material.transparent;
 	material.depthTest = source.depthTest;
 	material.alphaTest = preview.omitDynamicOverlay ? 0 : source.alphaTest;
@@ -171,7 +206,7 @@ export function createEditorMaterialPreview(preview: EditorMaterialPreview, slot
 	}
 
 	material.toneMapped = source.toneMapped;
-	material.visible = source.visible;
+	material.visible = preview.omitDynamicOverlay ? false : source.visible;
 	material.vertexColors = preview.vertexColor !== 'none';
 	if (material instanceof MeshStandardMaterial && source instanceof MeshStandardMaterial)
 		material.normalScale.copy(source.normalScale);
@@ -201,22 +236,52 @@ export function createEditorMaterialPreview(preview: EditorMaterialPreview, slot
 		? (preview.gradient.params[0] !== 1 ? 1 : 0) | (preview.gradient.params[0] !== 0 ? 2 : 0)
 		: 0;
 	material.customProgramCacheKey = () =>
-		`editor-material-2:${JSON.stringify({
+		`editor-material-6:${JSON.stringify({
 			alpha: preview.alpha,
 			uv: roles.map((role) => [role, preview.sampling[role]!.uv]),
 			vertex: preview.vertexColor,
 			gradient: gradientMode,
-			specular: preview.specular !== undefined,
+			specular: effectiveSpecular !== undefined,
+			fur: isPaperFurBottom,
+			cloud: isDensityCloud,
+			fallback: isFallbackStandard,
 		})}`;
 	material.onBeforeCompile = (shader) => {
-		if (preview.specular !== undefined && material instanceof MeshStandardMaterial) {
-			shader.uniforms.editorSpecular = { value: preview.specular };
-			shader.fragmentShader = shader.fragmentShader
-				.replace('#include <common>', '#include <common>\nuniform float editorSpecular;')
-				.replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
+		if (material instanceof MeshStandardMaterial) {
+			// Match UE5 GBuffer BaseColor UNORM8 clamp and M_PaperFur_V3 core-darkness /
+			// volumetric density cloud albedo calibration before physical lighting reads diffuseColor.
+			const albedoAdjust = isPaperFurBottom
+				? `float editorFurNV = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
+float editorFurCore = mix(0.42, 0.58, pow(1.0 - editorFurNV, 2.5));
+vec3 editorFurBase = min(diffuseColor.rgb, vec3(1.0));
+float editorFurLuma = dot(editorFurBase, vec3(0.2126, 0.7152, 0.0722));
+float editorFurShoulder = 1.0 / (1.0 + 0.55 * max(editorFurLuma - 0.35, 0.0));
+diffuseColor.rgb = clamp(editorFurBase * (editorFurCore * editorFurShoulder), 0.0, 1.0);`
+				: isDensityCloud
+					? `float editorCloudNV = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
+float editorCloudCore = mix(0.24, 0.35, pow(1.0 - editorCloudNV, 1.8));
+vec3 editorCloudBase = clamp(diffuseColor.rgb, 0.0, 1.0);
+diffuseColor.rgb = clamp(pow(max(editorCloudBase, vec3(0.0001)), vec3(1.32)) * editorCloudCore, 0.0, 1.0);`
+					: isFallbackStandard
+						? `vec3 editorBase = clamp(diffuseColor.rgb, 0.0, 1.0);
+float editorBaseLuma = dot(editorBase, vec3(0.2126, 0.7152, 0.0722));
+diffuseColor.rgb = editorBase * mix(0.45, 1.0, smoothstep(0.0, 0.14, editorBaseLuma));`
+						: 'diffuseColor.rgb = clamp(diffuseColor.rgb, 0.0, 1.0);';
+			if (effectiveSpecular !== undefined) {
+				shader.uniforms.editorSpecular = { value: effectiveSpecular };
+				shader.fragmentShader = shader.fragmentShader
+					.replace('#include <common>', '#include <common>\nuniform float editorSpecular;')
+					.replace('#include <lights_physical_fragment>', `${albedoAdjust}
+#include <lights_physical_fragment>
 material.specularColor *= editorSpecular;
 material.specularColorBlended = mix(material.specularColor, diffuseColor.rgb, metalnessFactor);
 material.specularF90 *= mix(editorSpecular, 1.0, metalnessFactor);`);
+			} else {
+				shader.fragmentShader = shader.fragmentShader.replace(
+					'#include <lights_physical_fragment>',
+					`${albedoAdjust}\n#include <lights_physical_fragment>`,
+				);
+			}
 		}
 		const declarations: string[] = [];
 		const vertex: string[] = [];

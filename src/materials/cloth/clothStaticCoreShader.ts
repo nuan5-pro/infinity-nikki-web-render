@@ -145,12 +145,12 @@ vec3 csGlintNormal=normalize(tbn*csGlintMap)${provedFace ? '*faceDirection' : ''
 vec3 csLight=vec3(0,0,1),csLightColor=vec3(.12);
 #if NUM_DIR_LIGHTS > 0
 csLight=directionalLights[0].direction;
-csLightColor=max(directionalLights[0].color,vec3(.12));
+csLightColor=clamp(directionalLights[0].color*RECIPROCAL_PI,vec3(.12),vec3(1.5));
 #endif
 vec3 csHalf=normalize(clothView+csLight);
 float csNH=clamp(dot(csGlintNormal,csHalf),0.0,1.0);
 csNH=mix(csNH,1.0-csNH,csGlint_FlipSpecRange);
-float csSpec=pow(max(csNH,0.0),csGlint_SpecRange)*max(csGlintIntensityInShadow,1.0);
+float csSpec=pow(max(csNH,0.0),csGlint_SpecRange)*clamp(csGlintIntensityInShadow,0.5,1.0);
 float csView=pow(clamp(dot(csGlintNormal,clothView),0.0,1.0),csGlint_ViewRange);
 csView=mix(csView,1.0-csView,csGlint_InverseViewRange);
 float csNormalWeight=1.0-pow(max(dot(mapN.xy,mapN.xy),0.0),csGlint_NormalWeight);
@@ -231,7 +231,7 @@ export function createClothStaticCoreMaterial(
 
 	const compile = material.onBeforeCompile;
 	const cache = material.customProgramCacheKey();
-	material.customProgramCacheKey = () => `${cache}_static-active-${translucent ? 'translucent-glint' : 'glint-rainbow'}-1`;
+	material.customProgramCacheKey = () => `${cache}_static-active-${translucent ? 'translucent-glint' : 'glint-rainbow'}-2`;
 	material.onBeforeCompile = (shader, renderer) => {
 		compile.call(material, shader, renderer);
 

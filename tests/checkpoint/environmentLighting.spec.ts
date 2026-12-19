@@ -4,10 +4,15 @@ import {
 	MeshStandardMaterial,
 	ShaderChunk,
 	ShaderLib,
+	Vector2,
+	Vector3,
+	Vector4,
 	type WebGLRenderer,
 } from 'three';
 import {
 	applyEnvironmentLighting,
+	getEnvironmentReflection,
+	sampleEnvironmentTint,
 	setEnvironmentDiffuseWeight,
 	setEnvironmentReflection,
 } from '../../src/runtime/environmentLighting.js';
@@ -94,10 +99,10 @@ describe('environment lighting weights', () => {
 		}
 	});
 
-	it('uses UE5 off-specular peak, single-tap ground bounce, smooth probe blend, horizon occlusion, and diffuse energy conservation', () => {
+	it('uses UE5 single-scattering PBR, micro-shadowing F90, Jimenez AOMultiBounce, Lumen specular, and DistanceTint', () => {
 		const material = applyEnvironmentLighting(new MeshStandardMaterial());
 		const shader = {
-			uniforms: {},
+			uniforms: {} as Record<string, { value: unknown }>,
 			vertexShader: ShaderLib.standard.vertexShader,
 			fragmentShader: ShaderLib.standard.fragmentShader,
 		};
@@ -124,92 +129,99 @@ describe('environment lighting weights', () => {
 			);
 			expect(radianceFn).not.toContain('pow4( roughness )');
 
-			// Single textureCubeUV tap in getIBLRadiance with horizon-lifted ground bounce
+			// Single textureCubeUV tap with dielectric roughness floor, neutral zenith chroma softening,
+			// and warm-neutral metal horizon-lifted ground bounce
 			expect(radianceFn.match(/textureCubeUV\(/g)).toHaveLength(1);
-			expect(radianceFn).toContain('textureCubeUV( envMap, envMapRotation * reflectVec, roughness )');
+			expect(radianceFn).toContain('float editorLookupRoughness = mix( max( roughness, 0.28 ), roughness, editorEnvMetalness );');
+			expect(radianceFn).toContain('textureCubeUV( envMap, envMapRotation * reflectVec, editorLookupRoughness )');
+			expect(radianceFn).toContain('vec3 editorEnvRgb = envMapColor.rgb * envMapIntensity * editorEnvironmentSpecularTint;');
+			expect(radianceFn).toContain('editorEnvRgb = mix( editorEnvRgb, vec3( editorEnvLuma ), mix( 0.45, 0.58, editorEnvMetalness ) );');
+			expect(radianceFn).toContain('editorEnvRgb *= mix( vec3( 1.0 ), vec3( 1.52, 1.40, 1.12 ), editorEnvMetalness );');
 			expect(radianceFn).toContain('float groundWidth = max( 0.5 * roughness, 0.08 );');
 			expect(radianceFn).toContain('float horizonLift = 1.0 + 0.65 * pow2( 1.0 - saturate( - reflectVec.z ) );');
 			expect(radianceFn).toContain(
-				'return envMapColor.rgb * envMapIntensity * editorEnvironmentSpecularTint + groundWeight * editorEnvironmentGround * horizonLift;',
+				'vec3 editorBounceRgb = mix( editorEnvironmentGround, vec3( editorGroundLuma ) * vec3( 1.60, 1.42, 1.10 ), 0.72 * editorEnvMetalness );',
 			);
+			expect(radianceFn).toContain('return editorEnvRgb + groundWeight * editorBounceRgb * horizonLift;');
 			expect(radianceFn).not.toContain('skyIrradianceOverPi');
 			expect(radianceFn).not.toContain('localRadiance');
 
-			// Smooth probe blend for dielectrics and rough metals (no normal-crushing editorHorizon, no 0.15 cliff)
-			expect(fragment).not.toContain('editorHorizon');
-			expect(fragment).toContain('vec3 probeRadiance = max( getLightProbeIrradiance( lightProbe, editorPeakView ), vec3( 0.0 ) ) * RECIPROCAL_PI;');
-			expect(fragment).toContain('smoothstep( 0.04, 0.28, material.roughness )');
-			expect(fragment).toContain('0.78 * ( 1.0 - smoothstep( 0.02, 0.40 + 0.35 * material.roughness, editorWorldReflect.z ) )');
-			expect(fragment).toContain('float metalProbe = 0.45 * smoothstep( 0.15, 0.50, material.roughness );');
-			expect(fragment).toContain('radiance = mix( radiance, probeRadiance, mix( dielectricProbe, metalProbe, material.metalness ) );');
-			expect(fragment).not.toContain('material.roughness > 0.15');
-			expect(fragment).toContain('float editorSceneAO = mix( 0.72 - 0.18 * material.roughness, 1.0, material.metalness );');
+			// UE5-X6 Shipping single-scattering PBR (USE_ENERGY_CONSERVATION = 0)
+			expect(fragment).toContain('void editorDirectPhysical(');
+			expect(fragment).toContain('reflectedLight.directSpecular += irradiance * BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, material );');
+			expect(fragment).toContain('void editorIndirectSpecularPhysical(');
+			expect(fragment).toContain('vec3 indirectSpecular = radiance * EnvironmentBRDF( geometryNormal, geometryViewDir, f0, material.specularF90, material.roughness );');
+			expect(fragment).toContain('vec3 indirectDiffuse = irradiance * BRDF_Lambert( material.diffuseContribution );');
+			expect(fragment).toContain('#define RE_Direct editorDirectPhysical');
+			expect(fragment).toContain('#define RE_IndirectSpecular editorIndirectSpecularPhysical');
+			expect(fragment).not.toContain('editorDielectricBrdf');
+
+			// Universal micro-shadowing F90 & Jimenez AOMultiBounce
+			expect(fragment).toContain('material.specularF90 = min( material.specularF90, saturate( 50.0 * material.specularColorBlended.g ) );');
+			expect(fragment).toContain('editorEnvMetalness = material.metalness;');
+			expect(fragment).toContain('vec3 editorAOMultiBounce( const in vec3 baseColor, const in float ao )');
+			expect(fragment).toContain('reflectedLight.indirectDiffuse *= editorAOMultiBounce( diffuseColor.rgb, ambientOcclusion );');
+			expect(fragment).not.toContain('reflectedLight.indirectDiffuse *= ambientOcclusion;');
+
+			// Lumen-consistent reflection: no lightProbe bleed, neutral shoulder compression, shadow-aware SpecularOcclusion
+			expect(fragment).toContain('#define EDITOR_HAS_SKY_TINT');
+			expect(fragment).not.toContain('probeRadiance');
+			expect(fragment).not.toContain('editorEnvironmentProbeTint');
+			expect(fragment).toContain('float editorDirectShadowVis = 1.0;');
+			expect(fragment).toContain('#if UNROLLED_LOOP_INDEX == 0');
+			expect(fragment).not.toContain('if ( i == 0 )');
+			expect(fragment).toContain('float editorSunFull = max3( directionalLights[ 0 ].color );');
+			expect(fragment).toContain('vec3 editorCompRad = radiance / ( 1.0 + 0.65 * max3( radiance ) );');
+			expect(fragment).toContain('radiance = mix( editorCompRad, radiance, material.metalness );');
+			expect(fragment).toContain(
+				'float editorSceneAO = mix( ( 0.76 - 0.16 * material.roughness ) * mix( 0.35, 1.0, editorDirectShadowVis ), 1.0, material.metalness );',
+			);
+			expect(fragment).toContain(
+				'float editorSpecOcc = mix( saturate( pow( editorDotNV + editorSceneAO, editorMatRoughSq + 0.10 ) - 1.0 + editorSceneAO ), 1.0, material.metalness );',
+			);
 			expect(fragment).toContain('radiance *= editorSpecOcc;');
 
-			// Indirect diffuse energy conservation after lights_fragment_end
-			expect(fragment).toContain('if ( editorEnvironmentDiffuseWeight == 0.0 && material.metalness < 1.0 ) {');
-			expect(fragment).toContain('vec3 editorDielectricF0 = min( material.specularColor, vec3( 0.08 ) );');
-			expect(fragment).toContain('reflectedLight.indirectDiffuse *= 1.0 - saturate( editorDielectricBrdf * editorSpecOcc ) * ( 1.0 - material.metalness );');
+			// UE5 BasePass MiddleDistanceTint & FarDistanceTint before lights_physical_fragment
+			expect(fragment).toContain('uniform vec4 editorDistanceMidColor;');
+			expect(fragment).toContain('uniform vec2 editorDistanceMidParams;');
+			expect(fragment).toContain('uniform vec4 editorDistanceFarColor;');
+			expect(fragment).toContain('uniform vec2 editorDistanceFarParams;');
+			expect(fragment.indexOf('float editorViewDepth = max( vViewPosition.z, 0.0 );')).toBeLessThan(
+				fragment.indexOf('#include <lights_physical_fragment>'),
+			);
+			expect(fragment.indexOf('material.specularF90 = min(')).toBeGreaterThan(
+				fragment.indexOf('#include <lights_physical_fragment>'),
+			);
 
-			// Scoping safety: editorSpecOcc is only referenced when USE_ENVMAP + ENVMAP_TYPE_CUBE_UV are defined
+			// Preprocessing verification: original uses UE5 single-scattering & Lumen shoulder, metal-only skips dielectric shoulder
 			const expanded = expandChunks(fragment);
 			const withEnv = preprocessBranch(
 				expanded,
 				new Set(['STANDARD', 'USE_ENVMAP', 'ENVMAP_TYPE_CUBE_UV', 'USE_LIGHT_PROBES', 'RE_IndirectDiffuse', 'RE_IndirectSpecular']),
 			);
-			expect(withEnv).toContain('float editorSpecOcc = 1.0;');
-			expect(withEnv).toContain('editorDielectricBrdf * editorSpecOcc');
-			expect(withEnv.indexOf('float editorSpecOcc = 1.0;')).toBeLessThan(withEnv.indexOf('editorDielectricBrdf * editorSpecOcc'));
+			expect(withEnv).toContain('void editorDirectPhysical(');
+			expect(withEnv).toContain('vec3 editorCompRad = radiance / ( 1.0 + 0.65 * max3( radiance ) );');
 
-			// Metal-only IBL (performance/economy) retains metalProbe and editorSpecOcc for metals while skipping dielectric branches
 			const metalOnlyEnv = preprocessBranch(
 				expanded,
 				new Set(['STANDARD', 'USE_ENVMAP', 'ENVMAP_TYPE_CUBE_UV', 'USE_LIGHT_PROBES', 'RE_IndirectDiffuse', 'RE_IndirectSpecular', 'EDITOR_METAL_ONLY_IBL']),
 			);
-			expect(metalOnlyEnv).toContain('if ( material.metalness > 0.01 )');
-			expect(metalOnlyEnv).toContain('float metalProbe = 0.45 * smoothstep( 0.15, 0.50, material.roughness );');
-			expect(metalOnlyEnv).toContain('radiance *= editorSpecOcc;');
-			expect(metalOnlyEnv).not.toContain('editorDielectricBrdf');
+			expect(metalOnlyEnv).not.toContain('void editorDirectPhysical(');
+			expect(metalOnlyEnv).not.toContain('vec3 editorCompRad =');
 
 			const withoutEnv = preprocessBranch(
 				expanded,
 				new Set(['STANDARD', 'USE_LIGHT_PROBES', 'RE_IndirectDiffuse', 'RE_IndirectSpecular']),
 			);
 			expect(withoutEnv).not.toContain('editorSpecOcc');
-			expect(withoutEnv).not.toContain('editorDielectricBrdf');
+			expect(withoutEnv).not.toContain('editorCompRad');
 		} finally {
 			material.dispose();
 		}
 	});
 
-	it('keeps probe blend and indirect diffuse conservation opaque-only on transparent materials', () => {
+	it('keeps Lumen shoulder, shadow tracking, and DistanceTint opaque-only on transparent materials', () => {
 		const material = applyEnvironmentLighting(new MeshStandardMaterial({ transparent: true }));
-		const shader = {
-			uniforms: {},
-			vertexShader: ShaderLib.standard.vertexShader,
-			fragmentShader: ShaderLib.standard.fragmentShader,
-		};
-
-		try {
-			material.onBeforeCompile(shader as never, {} as WebGLRenderer);
-			expect(shader.fragmentShader).not.toContain('editorHorizon');
-			expect(shader.fragmentShader).not.toContain('probeRadiance');
-			expect(shader.fragmentShader).not.toContain('editorDielectricBrdf');
-		} finally {
-			material.dispose();
-		}
-	});
-
-	it.each([false, true])('updates shared draw uniforms without rebuilding the shader (SLW=%s)', (water) => {
-		const renderer = {} as WebGLRenderer;
-		const material = new MeshStandardMaterial();
-		if (water) material.userData.water = { family: 'single-layer-water' };
-		const sourceCompile = vi.fn();
-		material.onBeforeCompile = sourceCompile;
-		material.customProgramCacheKey = () => 'source';
-		applyEnvironmentLighting(material);
-		const compile = material.onBeforeCompile;
-		const key = material.customProgramCacheKey();
 		const shader = {
 			uniforms: {} as Record<string, { value: unknown }>,
 			vertexShader: ShaderLib.standard.vertexShader,
@@ -217,36 +229,132 @@ describe('environment lighting weights', () => {
 		};
 
 		try {
-			setEnvironmentDiffuseWeight(renderer, 0);
-			material.onBeforeCompile(shader as never, renderer);
-			expect(shader.uniforms.editorEnvironmentDiffuseWeight!.value).toBe(0);
-			setEnvironmentDiffuseWeight(renderer, 0.6);
-			setEnvironmentReflection(renderer, [1, 2, 3], [4, 5, 6], [1, 1, 1], [0.1, 0.2, 0.3]);
-			expect(shader.uniforms.editorEnvironmentDiffuseWeight!.value).toBe(0.6);
-			expect(shader.uniforms.editorEnvironmentSpecularTint!.value).toMatchObject(
-				water ? { r: 4, g: 5, b: 6 } : { r: 1, g: 2, b: 3 },
-			);
-			const ground = shader.uniforms.editorEnvironmentGround;
-			if (water) {
-				expect(ground).toBeUndefined();
-				expect(shader.fragmentShader).not.toContain('editorEnvironmentGround');
-				expect(shader.fragmentShader).not.toContain('editorHorizon');
-				expect(shader.fragmentShader).not.toContain('editorDielectricBrdf');
-				expect(key).toBe('source_environment_lighting_slw_v5');
-			} else {
-				expect(ground!.value).toMatchObject({ r: 0.1, g: 0.2, b: 0.3 });
-				setEnvironmentReflection(renderer, [1, 1, 1], [1, 1, 1]);
-				expect(ground!.value).toMatchObject({ r: 0, g: 0, b: 0 });
-				expect(key).toBe('source_environment_lighting_general_v9');
-			}
-			expect(applyEnvironmentLighting(material)).toBe(material);
-			expect(material.onBeforeCompile).toBe(compile);
-			expect(material.customProgramCacheKey()).toBe(key);
-			expect(sourceCompile).toHaveBeenCalledOnce();
+			material.onBeforeCompile(shader as never, {} as WebGLRenderer);
+			expect(shader.fragmentShader).not.toContain('editorCompRad');
+			expect(shader.fragmentShader).not.toContain('editorDirectShadowVis');
+			expect(shader.fragmentShader).not.toContain('editorDistanceMidColor');
+			expect(shader.uniforms.editorDistanceMidColor).toBeUndefined();
+			expect(shader.fragmentShader).toContain('material.specularF90 = min( material.specularF90, saturate( 50.0 * material.specularColorBlended.g ) );');
 		} finally {
 			material.dispose();
 		}
 	});
+
+	it('lets outputUniforms override default DistanceTint uniforms per renderer', () => {
+		const renderer = {} as WebGLRenderer;
+		const material = applyEnvironmentLighting(new MeshStandardMaterial());
+		const customMidColor = { value: new Vector4(0.9, 0.95, 1.05, 1.0) };
+		const customMidParams = { value: new Vector2(1200, 6000) };
+		const customFarColor = { value: new Vector4(0.8, 0.9, 1.1, 1.0) };
+		const customFarParams = { value: new Vector2(4000, 12000) };
+		const shader = {
+			uniforms: {} as Record<string, { value: unknown }>,
+			vertexShader: ShaderLib.standard.vertexShader,
+			fragmentShader: ShaderLib.standard.fragmentShader,
+		};
+		try {
+			// Default fallback values when outputUniforms does not specify DistanceTint
+			material.onBeforeCompile(shader as never, renderer);
+			expect((shader.uniforms.editorDistanceMidColor!.value as Vector4).toArray()).toEqual([1, 1, 1, 1]);
+			expect((shader.uniforms.editorDistanceMidParams!.value as Vector2).toArray()).toEqual([0, 8000]);
+			expect((shader.uniforms.editorDistanceFarColor!.value as Vector4).toArray()).toEqual([1, 1, 1, 1]);
+			expect((shader.uniforms.editorDistanceFarParams!.value as Vector2).toArray()).toEqual([0, 8000]);
+
+			// Host outputUniforms overrides take precedence
+			setOutputUniforms(renderer, {
+				editorDistanceMidColor: customMidColor,
+				editorDistanceMidParams: customMidParams,
+				editorDistanceFarColor: customFarColor,
+				editorDistanceFarParams: customFarParams,
+			});
+			const overridden = {
+				uniforms: {} as Record<string, { value: unknown }>,
+				vertexShader: ShaderLib.standard.vertexShader,
+				fragmentShader: ShaderLib.standard.fragmentShader,
+			};
+			material.onBeforeCompile(overridden as never, renderer);
+			expect(overridden.uniforms.editorDistanceMidColor).toBe(customMidColor);
+			expect(overridden.uniforms.editorDistanceMidParams).toBe(customMidParams);
+			expect(overridden.uniforms.editorDistanceFarColor).toBe(customFarColor);
+			expect(overridden.uniforms.editorDistanceFarParams).toBe(customFarParams);
+		} finally {
+			releaseOutputUniforms(renderer);
+			material.dispose();
+		}
+	});
+
+	it.each([null, 'single-layer-water', 'translucent-water'] as const)(
+		'updates shared draw uniforms without rebuilding the shader (waterFamily=%s)',
+		(waterFamily) => {
+			const water = waterFamily !== null;
+			const renderer = {} as WebGLRenderer;
+			const material = new MeshStandardMaterial();
+			if (waterFamily) material.userData.water = { family: waterFamily };
+			const sourceCompile = vi.fn();
+			material.onBeforeCompile = sourceCompile;
+			material.customProgramCacheKey = () => 'source';
+			applyEnvironmentLighting(material);
+			const compile = material.onBeforeCompile;
+			const key = material.customProgramCacheKey();
+			const shader = {
+				uniforms: {} as Record<string, { value: unknown }>,
+				vertexShader: ShaderLib.standard.vertexShader,
+				fragmentShader: ShaderLib.standard.fragmentShader,
+			};
+
+			try {
+				setEnvironmentDiffuseWeight(renderer, 0);
+				material.onBeforeCompile(shader as never, renderer);
+				expect(shader.uniforms.editorEnvironmentDiffuseWeight!.value).toBe(0);
+				setEnvironmentDiffuseWeight(renderer, 0.6);
+				setEnvironmentReflection(renderer, [0.3, 0.21, 0.18], [4, 5, 6], [0.5, 1, 2], [0.1, 0.2, 0.3]);
+				const skyLuma = 0.2126 * 0.5 + 0.7152 * 1 + 0.0722 * 2;
+				expect(shader.uniforms.editorEnvironmentDiffuseWeight!.value).toBe(0.6);
+				const specTint = shader.uniforms.editorEnvironmentSpecularTint!.value as { r: number; g: number; b: number };
+				if (waterFamily === 'single-layer-water') {
+					expect(specTint.r).toBeCloseTo(4 * skyLuma, 5);
+					expect(specTint.g).toBeCloseTo(5 * skyLuma, 5);
+					expect(specTint.b).toBeCloseTo(6 * skyLuma, 5);
+				} else if (waterFamily === 'translucent-water') {
+					expect(specTint.r).toBeCloseTo(0.5, 5);
+					expect(specTint.g).toBeCloseTo(1, 5);
+					expect(specTint.b).toBeCloseTo(2, 5);
+				} else {
+					expect(specTint.r).toBeCloseTo(skyLuma, 5);
+					expect(specTint.g).toBeCloseTo(skyLuma, 5);
+					expect(specTint.b).toBeCloseTo(skyLuma, 5);
+				}
+				const ground = shader.uniforms.editorEnvironmentGround;
+				if (water) {
+					expect(ground).toBeUndefined();
+					expect(shader.fragmentShader).not.toContain('editorEnvironmentGround');
+					expect(shader.fragmentShader).not.toContain('editorLookupRoughness');
+					expect(shader.fragmentShader).not.toContain('editorCompRad');
+					expect(shader.fragmentShader).not.toContain('editorDistanceMidColor');
+					if (waterFamily === 'single-layer-water') {
+						expect(shader.fragmentShader).toContain('return mix( editorEnvRgb, vec3( editorEnvLuma ), 0.26 );');
+						expect(key).toBe('source_environment_lighting_slw_v10');
+					} else {
+						expect(shader.fragmentShader).toContain('return mix( editorEnvRgb, vec3( editorEnvLuma ), 0.08 );');
+						expect(key).toBe('source_environment_lighting_trans_water_v10');
+					}
+				} else {
+					expect(ground!.value).toMatchObject({ r: 0.1, g: 0.2, b: 0.3 });
+					setEnvironmentReflection(renderer, [1, 1, 1], [1, 1, 1], [0.5, 1, 2]);
+					expect(ground!.value).toMatchObject({ r: 0, g: 0, b: 0 });
+					// Studio (zero ground) preserves full RGB sky on specularTint
+					expect(specTint).toMatchObject({ r: 0.5, g: 1, b: 2 });
+					expect(key).toBe('source_environment_lighting_general_v14');
+				}
+				expect(applyEnvironmentLighting(material)).toBe(material);
+				expect(material.onBeforeCompile).toBe(compile);
+				expect(material.customProgramCacheKey()).toBe(key);
+				expect(sourceCompile).toHaveBeenCalledOnce();
+			} finally {
+				material.dispose();
+			}
+		},
+	);
 
 	it('binds output tone-mapping uniforms onto non-standard materials once without mutating shaders', () => {
 		const renderer = {} as WebGLRenderer;
@@ -278,5 +386,44 @@ describe('environment lighting weights', () => {
 			releaseOutputUniforms(renderer);
 			material.dispose();
 		}
+	});
+
+	it('exposes live reflection state and normalized unlit tint for day, night, studio, and unbound renderers', () => {
+		const renderer = {} as WebGLRenderer;
+		const out = new Vector3();
+
+		expect(getEnvironmentReflection(renderer)).toBeNull();
+		sampleEnvironmentTint(renderer, { environmentIntensity: 3 }, out);
+		expect(out.toArray()).toEqual([1, 1, 1]);
+
+		// Outdoor midday: general [0.3, 0.21, 0.18], sky [0.7, 0.775, 1.0], environmentIntensity 2.46
+		// sampleEnvironmentTint reads skyTint alone so unlit daytime glass is not darkened by general.
+		setEnvironmentReflection(renderer, [0.3, 0.21, 0.18], [0.162, 0.171, 0.205], [0.7, 0.775, 1], [0.2, 0.2, 0.2]);
+		const live = getEnvironmentReflection(renderer)!;
+		expect(live.general.value.r).toBeCloseTo(0.21, 5);
+		expect(live.general.value.g).toBeCloseTo(0.16275, 5);
+		expect(live.general.value.b).toBeCloseTo(0.18, 5);
+		expect(live.probeTint.value).toMatchObject({ r: 0.3, g: 0.21, b: 0.18 });
+		expect(live.skyTint.value).toMatchObject({ r: 0.7, g: 0.775, b: 1 });
+		const middaySkyLuma = 0.2126 * 0.7 + 0.7152 * 0.775 + 0.0722 * 1;
+		expect(live.specularTint.value.r).toBeCloseTo(middaySkyLuma, 5);
+		expect(live.specularTint.value.g).toBeCloseTo(middaySkyLuma, 5);
+		expect(live.specularTint.value.b).toBeCloseTo(middaySkyLuma, 5);
+		sampleEnvironmentTint(renderer, { environmentIntensity: 2.46 }, out);
+		expect(out.x).toBeCloseTo(0.7 * (2.46 / 2.5), 5);
+		expect(out.y).toBeCloseTo(0.775 * (2.46 / 2.5), 5);
+		expect(out.z).toBeCloseTo(1 * (2.46 / 2.5), 5);
+
+		// Outdoor midnight: [0.066, 0.071, 0.09], environmentIntensity 2.0
+		setEnvironmentReflection(renderer, [0.3, 0.21, 0.18], [0.162, 0.171, 0.205], [0.066, 0.071, 0.09], [0.02, 0.02, 0.02]);
+		sampleEnvironmentTint(renderer, { environmentIntensity: 2 }, out);
+		expect(out.x).toBeCloseTo(0.0528, 4);
+		expect(out.y).toBeCloseTo(0.0568, 4);
+		expect(out.z).toBeCloseTo(0.072, 4);
+
+		// Studio mode: zero ground bounce keeps identity tint
+		setEnvironmentReflection(renderer, [1, 1, 1], [1, 1, 1], [1, 1, 1], [0, 0, 0]);
+		sampleEnvironmentTint(renderer, { environmentIntensity: 1 }, out);
+		expect(out.toArray()).toEqual([1, 1, 1]);
 	});
 });

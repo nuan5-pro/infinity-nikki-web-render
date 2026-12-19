@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DoubleSide, NearestFilter, NoColorSpace, ShaderLib, SRGBColorSpace, Texture } from 'three';
+import { DoubleSide, NearestFilter, NoColorSpace, Scene, ShaderLib, SRGBColorSpace, Texture, type Vector3, type Vector4 } from 'three';
 import {
 	bindFoliageCycleAtlas,
 	createFoliageMaterial,
@@ -284,6 +284,161 @@ describe('native foliage role transfer', () => {
 			}
 		} finally {
 			material.dispose();
+			source.dispose();
+			disposeFoliageCycleAtlases(resources);
+			atlas?.dispose();
+		}
+	});
+
+	it('preserves mipmap alpha coverage, neutral UCO coverage, and economy canopy shading', () => {
+		const source = new Texture();
+		const mipMat = createFoliageMaterial(config(false), source, source, source);
+		applyShadingQuality(mipMat, 'economy', 'foliage');
+		const mipShader = { uniforms: {}, vertexShader: ShaderLib.standard.vertexShader, fragmentShader: ShaderLib.standard.fragmentShader };
+		mipMat.onBeforeCompile(mipShader as never, undefined as never);
+		expect(mipMat.map!.anisotropy).toBe(4);
+		expect(mipShader.fragmentShader).toContain('diffuseColor.a *= 1.0 + foliageMip * 0.35;');
+		expect(mipShader.fragmentShader).toContain('float foliageNormalLen = length( vNormal );');
+		expect(mipShader.fragmentShader).toContain('normal *= faceDirection;\nvec3 nonPerturbedNormal = normal;');
+		expect(mipShader.fragmentShader).not.toContain('#ifndef EDITOR_SIMPLE_FOLIAGE\n#ifdef USE_AOMAP');
+		expect(mipShader.fragmentShader).toContain('clamp(mix(max(foliageAoRange.x, 0.28), foliageAoRange.y, vFoliageAlpha), 0.0, 1.0)');
+		expect(mipShader.fragmentShader).toContain('float roughnessFactor = clamp(mix(foliageRoughnessFront.x, foliageRoughnessFront.y, 0.90), 0.78, 1.0);');
+		expect(mipShader.fragmentShader).toContain('foliageSpecular = clamp(0.5 * (foliageSpecularRange.x + foliageSpecularRange.y) * foliageSpecularRange.w * 0.08, 0.0, 0.12);');
+		expect(mipMat.customProgramCacheKey()).toContain('furniture_foliage-3tex-array-v02-1_v7_');
+		mipMat.dispose();
+
+		const ucoStatic = homeConfig();
+		ucoStatic.nearest = [false, false, false, false, false];
+		ucoStatic.home!.coverage = { mode: 'uco-static-noise-zero', cutoff: 0.5 };
+		const staticMat = createFoliageMaterial(ucoStatic, source, source, source, source, source);
+		const staticShader = { uniforms: {}, vertexShader: ShaderLib.standard.vertexShader, fragmentShader: ShaderLib.standard.fragmentShader };
+		staticMat.onBeforeCompile(staticShader as never, undefined as never);
+		expect(staticShader.fragmentShader).toContain('float foliageUcoCoverage = clamp(4.0 * (diffuseColor.a - 0.5), 0.0, 1.0);');
+		expect(staticShader.fragmentShader.indexOf('diffuseColor.a *= 1.0 + foliageMip * 0.35;')).toBeLessThan(
+			staticShader.fragmentShader.indexOf('float foliageUcoCoverage ='),
+		);
+		staticMat.dispose();
+
+		const ucoView = homeConfig();
+		ucoView.home!.coverage = { mode: 'uco-view-noise-zero', cutoff: 0.005 };
+		const viewMat = createFoliageMaterial(ucoView, source, source, source, source, source);
+		const viewShader = { uniforms: {}, vertexShader: ShaderLib.standard.vertexShader, fragmentShader: ShaderLib.standard.fragmentShader };
+		viewMat.onBeforeCompile(viewShader as never, undefined as never);
+		expect(viewShader.fragmentShader).toContain('clamp(4.0 * (diffuseColor.a * (1.0 - 0.5 * leafEdge * leafEdge) - 0.5), 0.0, 1.0)');
+		expect(viewShader.fragmentShader).not.toContain('foliageMip');
+		viewMat.dispose();
+		source.dispose();
+	});
+
+	it('switches home.cycle and home.glow between day and night via scene.userData.homeDayWeight', async () => {
+		const atlasDesc = {
+			width: 2,
+			height: 2,
+			resource: 'r-0000000000000001',
+			byteOffset: 0,
+			byteLength: 32,
+			nearest: false,
+			addressX: 'TA_Clamp' as const,
+			addressY: 'TA_Clamp' as const,
+		};
+		let atlas: Texture | undefined;
+		const resources: FurnitureResourceReader = {
+			read: async () => new Uint8Array(32),
+			texture: async (_key, load) => {
+				atlas = await load();
+				return atlas;
+			},
+		};
+		await bindFoliageCycleAtlas(atlasDesc, resources);
+
+		const input = homeConfig();
+		delete input.home!.gradient;
+		input.home!.specularTexture = false;
+		input.home!.specularConstant = [0, 0.06, 0];
+		input.home!.specularIntensity = [0.5, 1.5];
+		input.home!.cycle = { uv: 1, width: 2, nightIndex: 1, useRaw: 0, raw: 0, atlas: atlasDesc };
+		input.home!.glow = {
+			day: [[10, 6, 4], [1, 1, 1], [0, 0, 0]],
+			night: [[2, 1, 3], [0, 0, 0], [0, 0, 0]],
+			uvSelect: [1, 0, 0, 0],
+			tile: 1,
+			speeds: [0, 0, 0, 0],
+			breathSpeed: 0.1,
+			params: [1, 1, 0, 0],
+			mask: [1, 0],
+			textureSRGB: [false, false],
+			nearest: [false, false],
+		};
+
+		const source = new Texture();
+		const material = createFoliageMaterial(input, source, source, source, null, null, { glow: source, glowMask: source });
+		const shader = {
+			uniforms: {} as Record<string, { value: unknown }>,
+			vertexShader: ShaderLib.standard.vertexShader,
+			fragmentShader: ShaderLib.standard.fragmentShader,
+		};
+		const neutral = homeConfig();
+		delete neutral.home!.gradient;
+		neutral.home!.specularTexture = false;
+		neutral.home!.specularConstant = [0, 0.06, 0];
+		neutral.home!.cycle = { uv: 1, width: 2, nightIndex: 32, useRaw: 0, raw: 0, atlas: atlasDesc };
+		const neutralMat = createFoliageMaterial(neutral, source, source, source);
+		const neutralShader = {
+			uniforms: {} as Record<string, { value: unknown }>,
+			vertexShader: ShaderLib.standard.vertexShader,
+			fragmentShader: ShaderLib.standard.fragmentShader,
+		};
+
+		try {
+			material.onBeforeCompile(shader as never, undefined as never);
+			// Home glow stays active even under EDITOR_SIMPLE_FOLIAGE (BM LOW) and compresses extreme HDR glow cleanly.
+			expect(shader.fragmentShader).not.toContain('#ifndef EDITOR_SIMPLE_FOLIAGE\nvec3 foliageEmission =');
+			expect(shader.fragmentShader).toContain('foliageGlowContribution /= 1.0 + 0.30 * foliageGlowMax;');
+			expect(shader.fragmentShader).toContain('foliageEmission *= mix(vec3(1.0), foliageCycleBase, foliageGlowParams.w);');
+			expect(shader.fragmentShader).toContain('float roughnessFactor = clamp(mix(foliageRoughnessFront.x, foliageRoughnessFront.y, foliagePacked.r), 0.72, 1.0);');
+			expect(shader.fragmentShader).toContain('if (foliageLumaOut > 0.065)');
+			expect(shader.fragmentShader).toContain('material.specularF90 *= 0.45;');
+			const params = shader.uniforms.foliageCycleParams!.value as Vector4;
+			const glow = shader.uniforms.foliageGlowColors!.value as Vector3[];
+			const glowExp = shader.uniforms.foliageGlowExposure!;
+			const specInt = shader.uniforms.foliageSpecularIntensity!;
+			// Default before render and when homeDayWeight is undefined -> daytime (row 0, day glow, day specular)
+			expect(params.y).toBe(0);
+			expect(glow[0]!.toArray()).toEqual([10, 6, 4]);
+			expect(glowExp.value).toBeCloseTo(0.42, 5);
+			expect(specInt.value).toBeCloseTo(0.5, 5);
+
+			const scene = new Scene();
+			material.onBeforeRender({} as never, scene, {} as never, {} as never, {} as never, null as never);
+			expect(params.y).toBe(0);
+			expect(glow[0]!.toArray()).toEqual([10, 6, 4]);
+			expect(glowExp.value).toBeCloseTo(0.42, 5);
+			expect(specInt.value).toBeCloseTo(0.5, 5);
+
+			scene.userData.homeDayWeight = 0;
+			material.onBeforeRender({} as never, scene, {} as never, {} as never, {} as never, null as never);
+			expect(params.y).toBe(1);
+			expect(glow[0]!.toArray()).toEqual([2, 1, 3]);
+			expect(glowExp.value).toBeCloseTo(0.55, 5);
+			expect(specInt.value).toBeCloseTo(1.5, 5);
+
+			scene.userData.homeDayWeight = 0.5;
+			material.onBeforeRender({} as never, scene, {} as never, {} as never, {} as never, null as never);
+			expect(params.y).toBeCloseTo(0.5, 5);
+			expect(glow[0]!.toArray()).toEqual([6, 3.5, 3.5]);
+			expect(glowExp.value).toBeCloseTo(0.485, 5);
+			expect(specInt.value).toBeCloseTo(1.0, 5);
+
+			// Neutral master-default row 32 stays 32 during daytime
+			neutralMat.onBeforeCompile(neutralShader as never, undefined as never);
+			const neutralParams = neutralShader.uniforms.foliageCycleParams!.value as Vector4;
+			expect(neutralParams.y).toBe(32);
+			scene.userData.homeDayWeight = 1;
+			neutralMat.onBeforeRender({} as never, scene, {} as never, {} as never, {} as never, null as never);
+			expect(neutralParams.y).toBe(32);
+		} finally {
+			material.dispose();
+			neutralMat.dispose();
 			source.dispose();
 			disposeFoliageCycleAtlases(resources);
 			atlas?.dispose();

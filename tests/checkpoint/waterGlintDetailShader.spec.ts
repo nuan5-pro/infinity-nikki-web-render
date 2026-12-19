@@ -75,6 +75,8 @@ describe('GlintFlow inexpensive detail augmentation', () => {
 		expect(shader.fragmentShader).toContain('wgdDetailN.z=0.0');
 		expect(shader.fragmentShader).toContain('wgdDetailN.y=-wgdDetailN.y;');
 		expect(shader.fragmentShader).toContain('mapN=normalize(wgdT*dot(wgdT,wgdU)-wgdU*wgdT.z)');
+		expect(shader.fragmentShader).toContain('vec3 waterGlintTrans = exp(-waterDepthVert * waterAbsorption);');
+		expect(shader.fragmentShader).toContain('waterCoverage = clamp(waterNativeAlpha, 0.08, 0.90);');
 		expect(shader.fragmentShader).toContain('#include <tonemapping_fragment>');
 		expect(shader.fragmentShader).toContain('#include <colorspace_fragment>');
 		expect(material.transparent).toBe(true);

@@ -23,9 +23,12 @@ describe('source-declared foliage transmission', () => {
 		expect(fs).toContain('getHemisphereLightIrradiance(hemisphereLights[i], -geometryNormal)');
 		expect(fs).toContain('getIBLIrradiance(-geometryNormal)');
 		expect(fs).toContain('float a2=0.36;');
+		expect(fs).toContain('float scatter=min(a2/(PI*d*d),0.48)*0.65;');
 		expect(fs).toContain('if ( editorEnvironmentDiffuseWeight == 0.0 ) return vec3( 0.0 );');
+		expect(fs).toContain('reflectedLight.indirectDiffuse += max(foliageBackIrradiance,vec3(0.0))*foliageTransmission*(0.28*RECIPROCAL_PI);');
 		expect(fs.indexOf('directLight.color *=')).toBeLessThan(fs.indexOf('reflectedLight.directDiffuse += foliageDirectTransmission'));
-		expect(fs.indexOf('reflectedLight.indirectDiffuse += max(foliageBackIrradiance')).toBeLessThan(fs.indexOf('#include <aomap_fragment>'));
+		expect(fs.indexOf('reflectedLight.indirectDiffuse += max(foliageBackIrradiance')).toBeLessThan(fs.indexOf('editorAOMultiBounce( diffuseColor.rgb, ambientOcclusion )'));
+		expect(material.customProgramCacheKey()).toContain(':foliage-transmission-v7:');
 		expect(shader.uniforms.foliageTransmissionBaseColor.value).toBe(3);
 		expect(fs).not.toContain('clamp(foliageTransmissionBaseColor');
 		expect(fs).toContain('foliageTransmissionAlbedo=sampledDiffuseColor.rgb;');

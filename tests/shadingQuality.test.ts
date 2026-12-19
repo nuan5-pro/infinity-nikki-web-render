@@ -23,9 +23,11 @@ describe('shared shading quality', () => {
 		expect(material.customProgramCacheKey()).toBe(key);
 	});
 
-	it.each(['physical', 'transparent'])('preserves the %s material path', (kind) => {
+	it.each(['physical', 'transparent', 'water', 'jewel'])('preserves the %s material path', (kind) => {
 		const material = kind === 'physical' ? new MeshPhysicalMaterial() : new MeshStandardMaterial();
 		if (kind === 'transparent') material.transparent = true;
+		if (kind === 'water') material.userData.water = { family: 'single-layer-water' };
+		if (kind === 'jewel') material.userData.jewel = { family: 'opaque-crystal-cube' };
 		const before = material.onBeforeCompile, key = material.customProgramCacheKey();
 		applyShadingQuality(material, 'economy', 'standard');
 		expect(material.onBeforeCompile).toBe(before);
@@ -51,20 +53,37 @@ describe('shared shading quality', () => {
 		expect(shader.fragmentShader).toContain('#include <alphatest_fragment>');
 		expect(shader.fragmentShader.includes('#undef USE_NORMALMAP_TANGENTSPACE')).toBe(family === 'foliage');
 		expect(shader.fragmentShader).toContain('editorEnvironmentSpecularTint');
+		expect(shader.fragmentShader).toContain('#define EDITOR_HAS_SKY_TINT');
+		expect(shader.fragmentShader.indexOf('#define EDITOR_HAS_SKY_TINT')).toBeLessThan(
+			shader.fragmentShader.indexOf('#ifdef EDITOR_HAS_SKY_TINT'),
+		);
 		expect(shader.fragmentShader).toContain('#define EDITOR_METAL_ONLY_IBL');
 	});
 
-	it('keeps metallic reflections weighted by metalness and coloured highlights in economy', () => {
+	it('keeps metallic IBL texture reads gated and adds zero-texture dielectric specular in economy', () => {
 		const material = applyShadingQuality(new MeshStandardMaterial(), 'economy', 'standard');
 		const shader = compile(material);
 		expect(shader.fragmentShader).toContain('#include <bsdfs>');
+		expect(shader.fragmentShader).toContain('BRDF_GGX(\n    directLight.direction, geometryViewDir, geometryNormal, material)');
+		expect(shader.fragmentShader).not.toContain('BRDF_BlinnPhong');
+		expect(shader.fragmentShader).not.toContain('material.roughness < 0.55');
 		expect(shader.fragmentShader).toContain('material.specularColorBlended');
 		expect(shader.fragmentShader).toContain('if (material.metalness > 0.01) radiance += getIBLRadiance');
 		expect(shader.fragmentShader).toContain('reflectedLight.indirectSpecular += material.metalness * radiance * EnvironmentBRDF(');
+		expect(shader.fragmentShader).toContain('#ifdef USE_LIGHT_PROBES');
+		expect(shader.fragmentShader).toContain('if (material.metalness < 0.99 && material.roughness < 0.92)');
+		expect(shader.fragmentShader).toContain('getLightProbeIrradiance(lightProbe, editorShPeak)');
+		expect(shader.fragmentShader).toContain('#ifdef EDITOR_HAS_SKY_TINT\n    editorShRadiance *= editorEnvironmentSpecularTint;\n    #endif');
+		expect(shader.fragmentShader).toContain('editorShRadiance = mix(editorShRadiance, vec3(editorShLuma), 0.45);');
+		expect(shader.fragmentShader).toContain('editorShRadiance = editorShRadiance * (0.75 / (1.0 + 0.70 * max3(editorShRadiance)));');
+		expect(shader.fragmentShader).toContain('float editorSceneAO = 0.74 - 0.14 * material.roughness;');
+		expect(shader.fragmentShader).toContain('float editorSpecOcc = saturate(pow(editorDotNV + editorSceneAO, editorRoughSq + 0.10) - 1.0 + editorSceneAO);');
+		expect(shader.fragmentShader).toContain('float editorRoughFade = 1.0 - smoothstep(0.72, 0.92, material.roughness);');
+		expect(shader.fragmentShader).toContain('float editorDielectricWeight = (1.0 - material.metalness) * editorRoughFade * editorSpecOcc;');
 		expect(shader.fragmentShader).toContain('geometryNormal, max(material.roughness, 0.35))');
 		expect(shader.fragmentShader).toContain('#undef USE_NORMALMAP_TANGENTSPACE');
 		expect(shader.fragmentShader).toContain('#define EDITOR_SUPER_PERFORMANCE');
-		expect(material.customProgramCacheKey()).toContain('-v4');
+		expect(material.customProgramCacheKey()).toContain('-v10');
 		expect(shader.vertexShader).toBe(ShaderLib.standard.vertexShader);
 	});
 

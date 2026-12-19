@@ -37,8 +37,22 @@ describe('single-layer terrain', () => {
 		material.onBeforeCompile(shader, {} as WebGLRenderer);
 		expect(shader.vertexShader).toContain('vTerrainWorld = furnitureNativeWorld((modelMatrix * terrainPosition).xyz);');
 		expect(shader.fragmentShader.match(/texture2D\(layered[DNO], terrainUV\)/g)).toHaveLength(3);
+		expect(shader.fragmentShader).toContain('layeredRoughness = max(clamp(mix(layerRoughness[0].x, layerRoughness[0].y, texture2D(layeredO, terrainUV).g), 0.0, 1.0), 0.94);');
+		expect(shader.fragmentShader).toContain('layeredSpecularValue = min(layeredSpecularValue, 0.08);');
+		expect(material.customProgramCacheKey()).toContain('furniture_layered_v6_');
 		expect(shader.fragmentShader).not.toContain('ueLayerColor');
+		expect(material.map!.anisotropy).toBe(4);
 		expect(material.forceSinglePass).toBe(true);
+
+		const nearestConfig: FurnitureLayered = {
+			...config,
+			textures: Object.fromEntries(
+				Object.entries(config.textures).map(([role, desc]) => [role, { ...desc!, filter: 'TF_Nearest' as const }]),
+			),
+		};
+		const nearestMat = createLayeredMaterial(nearestConfig, { D: texture, N: texture, O: texture }, source);
+		expect(nearestMat.map!.anisotropy).toBe(1);
+		nearestMat.dispose();
 
 		const farConfig: FurnitureLayered = {
 			...config,
@@ -50,6 +64,7 @@ describe('single-layer terrain', () => {
 		const farShader = { ...ShaderLib.standard, uniforms: {} };
 		farMaterial.onBeforeCompile(farShader, {} as WebGLRenderer);
 		expect(farShader.fragmentShader).toContain('vec2 terrainUV = vLayerUv0 * layerTransform[0].x;');
+		expect(farShader.fragmentShader).toContain('#ifndef EDITOR_SIMPLE_LAYERS\n vec2 farUV = vTerrainWorld.yx * terrainFarScale;');
 		expect(farShader.fragmentShader).toContain('textureGrad(layeredD1, farUV, farDx, farDy)');
 		expect(farMaterial.customProgramCacheKey()).not.toBe(material.customProgramCacheKey());
 		expect(farMaterial.forceSinglePass).toBe(true);

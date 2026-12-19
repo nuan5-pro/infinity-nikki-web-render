@@ -74,8 +74,9 @@ describe('reviewed FPP23 miscellaneous surfaces', () => {
 		const shader = { ...ShaderLib.standard, uniforms: {} };
 		material.onBeforeCompile(shader as never, {} as never);
 		expect(shader.fragmentShader).toContain('shell *= mix(mix(gradient1,gradient2');
-		expect(shader.fragmentShader).toContain('roughnessFactor = channels.r;');
-		expect(shader.fragmentShader).toContain('miscAO = channels.g;');
+		expect(shader.fragmentShader).toContain('float noH = dot(normal,normalize(miscView+miscKeyDir));');
+		expect(shader.fragmentShader).toContain('roughnessFactor = channels.g;');
+		expect(shader.fragmentShader).toContain('miscAO = channels.r;');
 		expect(shader.fragmentShader).not.toContain('miscGlints(');
 		material.dispose();
 		source.dispose();

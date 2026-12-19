@@ -119,16 +119,21 @@ homeDetailTangent.xy *= homeDetailIntensity;
 vec3 homeBaseN = layeredRG(${sample('N', 'vLayerUv0 * homeBaseTiling')}, homeBaseNormalIntensity, 1.0);
 vec3 homeInnerN = layeredRNM(homeBaseN, homeDetailTangent);
 vec2 homeTopUV = vLayerUv0 * homeTopTiling;
-vec3 homeTopN = ${sample('N2', 'homeTopUV')}.rgb * 2.0 - 1.0;
-homeTopN.xy *= homeTopNormalIntensity;
 float homeTopWeight = vLayerColor.r;
-layeredNormal = normalize(mix(homeInnerN, homeTopN, homeTopWeight));
+#ifndef EDITOR_SIMPLE_LAYERS
+vec3 homeTopN = ${sample('N2', 'homeTopUV')}.rgb * 2.0 - 1.0;
+vec3 homeTopTangentN = vec3(dot(homeT, homeTopN), dot(homeB, homeTopN), dot(homeN, homeTopN));
+homeTopTangentN.xy *= homeTopNormalIntensity;
+layeredNormal = normalize(mix(homeInnerN, homeTopTangentN, homeTopWeight));
+#else
+layeredNormal = vec3(0.0, 0.0, 1.0);
+#endif
 vec3 homeBaseColor = ${sample('D', 'vLayerUv0 * homeBaseColorTiling')}.rgb;
-vec3 homeDecodedTop = homeArrayLinear(${sample('D2', 'homeTopUV')}.rgb * homeTopColor);
-diffuseColor.rgb = clamp(mix(homeBaseColor, homeDecodedTop, homeTopWeight), 0.0, 1.0);
 vec2 homeBaseOR = ${sample('O', 'vLayerUv0 * homeBaseTiling')}.rg;
 vec2 homeTopOR = ${sample('O2', 'homeTopUV')}.rg;
-layeredOcclusion = clamp(mix(homeBaseOR.r, homeTopOR.r, homeTopWeight), 0.0, 1.0);
+vec3 homeDecodedTop = homeArrayLinear(${sample('D2', 'homeTopUV')}.rgb * homeTopColor) * mix(0.84, 1.0, homeTopOR.r);
+diffuseColor.rgb = clamp(mix(homeBaseColor, homeDecodedTop, homeTopWeight), 0.0, 1.0);
+layeredOcclusion = clamp(mix(homeBaseOR.r, pow(max(homeTopOR.r, 0.0), 1.45), homeTopWeight), 0.0, 1.0);
 layeredRoughness = clamp(mix(homeBaseOR.g, homeTopOR.g, homeTopWeight), 0.0, 1.0);
 layeredMetal = 0.0;
 layeredEmission = vec3(0.0);

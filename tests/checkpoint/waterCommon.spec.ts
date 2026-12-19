@@ -102,7 +102,12 @@ describe('captured CommonTrans sampling core', () => {
 	it('wires waterCommonCausticsEmission and waterNatureColorScaleBehindWater into compiled water fragment shaders', () => {
 		const tex = new Texture();
 		const commonMat = createWaterMaterial(
-			{ ...baseWater(), core: 'common-trans', family: 'translucent-water', common },
+			{
+				...baseWater(),
+				core: 'common-trans',
+				family: 'translucent-water',
+				common: { ...common, detailIntensity: [11, 1] },
+			},
 			null,
 			tex,
 			undefined,
@@ -116,8 +121,25 @@ describe('captured CommonTrans sampling core', () => {
 		};
 		commonMat.onBeforeCompile(commonShader as never, undefined as never);
 		expect(commonShader.uniforms.waterCommonCausticsTex?.value).toBeInstanceOf(Texture);
+		expect(commonShader.uniforms.waterCommonDetailIntensity?.value).toEqual([1.2, 1]);
+		expect(commonShader.fragmentShader).toContain('vec3 waterDirectSun = vec3(0.0);');
+		expect(commonShader.fragmentShader).toContain(
+			'vec3 waterBaseColor = clamp(mix(waterRawColor, waterBehind, waterWeight), 0.0, 1.0);',
+		);
+		expect(commonShader.fragmentShader).toContain(
+			'float waterNativeAlpha = clamp(waterLoss * waterCommonEdge * clamp(waterDepthTrans, 0.0, 0.99), 0.0, 1.0);',
+		);
+		expect(commonShader.fragmentShader).toContain('waterEmission = waterCommonLight * waterBaseColor;');
+		expect(commonShader.fragmentShader).toContain('#ifndef USE_SHADOWMAP');
+		expect(commonShader.fragmentShader).toContain('vec3 waterCommonDirectSpec = reflectedLight.directSpecular / (vec3(1.0) + 0.45 * reflectedLight.directSpecular);');
+		expect(commonShader.fragmentShader).toContain('reflectedLight.directDiffuse * 0.09 + reflectedLight.indirectDiffuse * 1.25');
+		expect(commonShader.fragmentShader).toContain('vec3 waterReflection = waterCommonDirectSpec + reflectedLight.indirectSpecular * 1.15;');
+		expect(commonShader.fragmentShader).toContain('clamp(waterDirectSun * RECIPROCAL_PI * 0.14, vec3(0.0), vec3(0.16)) * waterCommonNoShadow');
 		expect(commonShader.fragmentShader).toContain('waterCommonCausticsEmission(');
-		expect(commonShader.fragmentShader).toContain('waterCausticsBehindCm, vWaterObjectCenterZ, waterBackground, waterCausticsDepthCm, waterCausticsEdge, waterTime');
+		expect(commonShader.fragmentShader).toContain('waterCausticsBehindCm, vWaterObjectCenterZ, waterBedLight, waterCausticsDepthCm, waterCausticsEdge, waterTime');
+		expect(commonShader.fragmentShader).toContain('waterCommonSunScale');
+		expect(commonShader.fragmentShader).toContain('outgoingLight = waterStraight;');
+		expect(commonShader.fragmentShader).not.toContain('waterPremultiplied / waterCoverage');
 		commonMat.dispose();
 
 		const natureMat = createWaterMaterial(
@@ -162,7 +184,8 @@ describe('captured CommonTrans sampling core', () => {
 		natureMat.onBeforeCompile(natureShader as never, undefined as never);
 		expect(natureShader.uniforms.waterNatureCausticsTex?.value).toBeInstanceOf(Texture);
 		expect(natureShader.fragmentShader).toContain('vec3 waterCausticsScale = waterNatureColorScaleBehindWater(');
-		expect(natureShader.fragmentShader).toContain('waterDestination * max(waterCausticsScale - vec3(1.0), vec3(0.0))');
+		expect(natureShader.fragmentShader).toContain('waterDestination * min(max(waterCausticsScale - vec3(1.0), vec3(0.0)), vec3(1.2)) * (waterDirectSun * RECIPROCAL_PI * (0.008 * waterSlwSunScale))');
+		expect(natureShader.fragmentShader).not.toContain('waterScatter * waterCausticsScale');
 		natureMat.dispose();
 		tex.dispose();
 	});

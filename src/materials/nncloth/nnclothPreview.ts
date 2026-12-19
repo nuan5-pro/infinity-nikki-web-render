@@ -145,7 +145,7 @@ export function createNNClothPreviewMaterial(
 	};
 	// Only UV weights are emitted as GLSL literals. Palette, tiling, blend and
 	// roughness are uniforms; their values must not split identical programs.
-	material.customProgramCacheKey = () => `nncloth-simple-2:${JSON.stringify(preview.patternUV)}`;
+	material.customProgramCacheKey = () => `nncloth-simple-3:${JSON.stringify(preview.patternUV)}`;
 	material.onBeforeCompile = (shader) => {
 		Object.assign(shader.uniforms, {
 			nnPreviewPattern: { value: pattern },
@@ -180,7 +180,16 @@ export function createNNClothPreviewMaterial(
 				'#include <map_fragment>',
 				`#include <map_fragment>
 vec4 nnPattern=texture2D(nnPreviewPattern,vNNPreviewUV);
-diffuseColor.rgb=mix(diffuseColor.rgb,nnPattern.rgb*nnPreviewTint,clamp(nnPattern.a*nnPreviewBlend,0.0,1.0));`,
+diffuseColor.rgb=clamp(mix(diffuseColor.rgb,nnPattern.rgb*nnPreviewTint,clamp(nnPattern.a*nnPreviewBlend,0.0,1.0)),0.0,1.0);
+float nnClothLuma=dot(diffuseColor.rgb,vec3(0.2126,0.7152,0.0722));
+diffuseColor.rgb*=0.78/(1.0+0.55*max(nnClothLuma-0.25,0.0));`,
+			)
+			.replace(
+				'#include <lights_physical_fragment>',
+				`#include <lights_physical_fragment>
+material.specularColor*=0.45;
+material.specularColorBlended=mix(material.specularColor,diffuseColor.rgb,metalnessFactor);
+material.specularF90*=mix(0.45,1.0,metalnessFactor);`,
 			);
 	};
 	material.addEventListener('dispose', () => owned.forEach((texture) => texture.dispose()));

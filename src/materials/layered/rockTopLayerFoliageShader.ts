@@ -111,7 +111,12 @@ float rockVertexWeight = clamp(rockVertexRed + (2.0 * rockEdge - 1.0) *
 rockTopWeight *= rockVertexWeight;` : `
 // Constant white vertex stream leaves edge perturbation at zero.
 rockTopWeight *= vLayerColor.r;`}
+#ifndef EDITOR_SIMPLE_LAYERS
 rockTopWeight = clamp(rockTopWeight * (1.0 + 2.0 * rockTopMask.z) - rockTopMask.z, 0.0, 1.0);
+#else
+float rockTopSimpleContrast = rockTopMask.z * 0.45;
+rockTopWeight = clamp(rockTopWeight * (1.0 + 2.0 * rockTopSimpleContrast) - rockTopSimpleContrast, 0.0, 1.0) * 0.85;
+#endif
 vec2 rockTopUV = mix(vLayerWorldPosition.xy * 0.00125, vLayerUv0, rockTopUvSwitch) * rockTopTiling;
 #ifndef EDITOR_SIMPLE_LAYERS
 vec3 rockTopN = ${sample('N2', 'rockTopUV')}.rgb * 2.0 - 1.0;
@@ -138,7 +143,7 @@ rockRoughness *= mix(1.0, rockMaskRoughness.g, rockTint.g);
 rockRoughness *= mix(1.0, rockMaskRoughness.b, rockTint.b);
 rockRoughness *= mix(1.0, rockMaskRoughness.a, rockTint.a);`}
 layeredRoughness = clamp(mix(rockRoughness, ${sample('O2', 'rockTopUV')}.g, rockTopWeight), 0.0, 1.0);
-layeredMetal = clamp(rockBaseOR.b * rockUseMetallic * (1.0 - rockTopWeight)${nativeVertexColor ? ' + rockTopWeight' : ''}, 0.0, 1.0);
+layeredMetal = clamp(rockBaseOR.b * rockUseMetallic * (1.0 - rockTopWeight), 0.0, 1.0);
 // This PS uses ColorControl.a as top AO; the array R channel is not consumed.
 layeredOcclusion = clamp(mix(rockBaseOR.r, rockTopAo, rockTopWeight), 0.0, 1.0);
 layeredEmission = vec3(0.0);

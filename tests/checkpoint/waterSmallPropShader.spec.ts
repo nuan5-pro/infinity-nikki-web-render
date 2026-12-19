@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { BufferGeometry, Float32BufferAttribute, ShaderLib, Texture, type WebGLRenderer } from 'three';
+import { BufferGeometry, Float32BufferAttribute, Scene, ShaderLib, Texture, type Vector3, type WebGLRenderer } from 'three';
+import { setEnvironmentReflection } from '../../src/runtime/environmentLighting.js';
 import { createMaterialClock, installMaterialClock } from '../../src/runtime/materialClock.js';
 import {
 	createWaterSmallPropMaterial,
@@ -105,11 +106,44 @@ describe('WaterSmallProp retained native colour core', () => {
 		expect(shader.fragmentShader).toContain('wspDecode(baseUV+wspNormalFlowDirection.zw*wspTime)');
 		expect(shader.fragmentShader).toContain('texture2D(wspCube,cubeUV).r*wspCubeScale');
 		expect(shader.fragmentShader).toContain('(1.0+2.0*wspCubeMap_Contrast)-wspCubeMap_Contrast');
-		expect(shader.fragmentShader).toContain('diffuseColor.rgb=body*wspBrightness_Day*edge');
-		expect(shader.fragmentShader).toContain('diffuseColor.a=clamp(edge*wspOpacity,0.0,1.0)');
+		expect(shader.fragmentShader).toContain('float effDepth=max(wspProxyDepth,min(wspEdgeDepthScale*0.08,12.0));');
+		expect(shader.fragmentShader).toContain('float todScale=mix(0.24,0.68,smoothstep(0.06,0.55,envLuma));');
+		expect(shader.fragmentShader).toContain('diffuseColor.rgb=body*wspBrightness_Day*edge*envChroma*todScale;');
+		expect(shader.fragmentShader).toContain('diffuseColor.a=clamp(max(edge*wspOpacity,0.85*min(wspOpacity,1.0)),0.0,1.0);');
 		expect(shader.fragmentShader).toContain('#include <tonemapping_fragment>');
 		expect(shader.fragmentShader).toContain('#include <colorspace_fragment>');
+		expect(material.polygonOffset).toBe(true);
+		expect(material.customProgramCacheKey()).toBe('water-small-prop-rnm-cube-edge-v6');
 		material.dispose();
+	});
+
+	it('scales unlit small-prop water by live renderer environment tint across day and night', () => {
+		const renderer = { getRenderTarget: () => null } as unknown as WebGLRenderer;
+		const sources = { N: new Texture(), O: new Texture() };
+		const material = createWaterSmallPropMaterial(fixture(), sources);
+		const shader = {
+			uniforms: {} as Record<string, { value: unknown }>,
+			vertexShader: ShaderLib.basic.vertexShader,
+			fragmentShader: ShaderLib.basic.fragmentShader,
+		};
+		const scene = new Scene();
+		const geometry = new BufferGeometry();
+		try {
+			material.onBeforeCompile(shader as never, renderer);
+			const tint = shader.uniforms.wspEnvTint!.value as Vector3;
+			expect(tint.toArray()).toEqual([1, 1, 1]);
+
+			setEnvironmentReflection(renderer, [1, 1, 1], [1, 1, 1], [0.0656, 0.0708, 0.09], [0.02, 0.02, 0.02]);
+			scene.environmentIntensity = 4.5;
+			material.onBeforeRender(renderer, scene, {} as never, geometry, { visible: false } as never, null as never);
+			expect(tint.x).toBeCloseTo(0.11808, 4);
+			expect(tint.y).toBeCloseTo(0.12744, 4);
+			expect(tint.z).toBeCloseTo(0.162, 4);
+		} finally {
+			material.dispose();
+			geometry.dispose();
+			Object.values(sources).forEach((texture) => texture.dispose());
+		}
 	});
 
 	it('rejects absent cube and unsupported multiply/WPO instead of silently going flat', () => {

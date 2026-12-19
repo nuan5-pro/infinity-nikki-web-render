@@ -115,8 +115,9 @@ describe('captured static SLW permutations', () => {
 			expect(material.blendDst).toBe(OneMinusSrcAlphaFactor);
 			expect(material.premultipliedAlpha).toBe(true);
 			expect(material.customProgramCacheKey()).toBe(
-				`local_optics_v8_wave_false_caustics_true_furniture_water_slw_static_v1_${config.mode}_${!!normal}_true_localvf-frame-v1`,
+				`local_optics_v27_wave_false_caustics_true_furniture_water_slw_static_v1_${config.mode}_${!!normal}_true_localvf-frame-v1`,
 			);
+			expect(shader.fragmentShader).toContain('float waterSlwTurbidity = 0.0;');
 
 			const detail = shader.uniforms.waterSLWStaticDetailNormal!.value as Texture;
 			expect(detail.colorSpace).toBe(NoColorSpace);
@@ -134,7 +135,7 @@ describe('captured static SLW permutations', () => {
 			expect(shader.fragmentShader).toContain('waterNatureColorScaleBehindWater(');
 			expect(shader.fragmentShader).toContain('outgoingLight = waterPremultiplied;');
 			expect(shader.fragmentShader).not.toContain('waterRayDepth');
-			expect(shader.fragmentShader).toContain('waterDestination = waterVisibility * waterTransmission * waterTransmission;');
+			expect(shader.fragmentShader).toContain('waterDestination = waterVisibility * waterTransmission;');
 			expect(shader.fragmentShader).not.toContain('waterSLWHeight(');
 			expect(shader.fragmentShader).not.toContain('waterSLWDirectional(');
 			material.dispose();

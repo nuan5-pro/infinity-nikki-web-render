@@ -56,7 +56,8 @@ describe('InkPreview source core', () => {
 		material.onBeforeCompile(shader as never, {} as never);
 		expect(shader.uniforms).toHaveProperty('inkD1');
 		expect(shader.uniforms).toHaveProperty('inkO1');
-		expect(shader.fragmentShader).toContain('rim2+rim1*(1.0-rim2)');
+		expect(shader.fragmentShader).toContain('rimWeight2+rimWeight1*(1.0-rimWeight2)');
+		expect(shader.fragmentShader).toContain('gl_FrontFacing?1.0:-1.0');
 		expect(shader.fragmentShader).not.toContain('normalRG.y=-normalRG.y');
 		expect(shader.fragmentShader).toContain('inkP[13].rgb,inkP[14].rgb');
 		expect(shader.fragmentShader).toContain('#include <tonemapping_fragment>');

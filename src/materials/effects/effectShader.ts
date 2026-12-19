@@ -373,7 +373,7 @@ vec3 effectAddSaturation(vec3 rgb, float amount) {
   vec4 q = mix(vec4(p.xyw, rgb.r), vec4(rgb.r, p.yzx), step(p.x, rgb.r));
   float d = q.x - min(q.w, q.y);
   vec3 hsv = vec3(abs(q.z + (q.w - q.y) / (6.0 * d + 1e-10)), d / (q.x + 1e-10), q.x);
-  hsv.y += amount;
+  hsv.y = clamp(hsv.y + amount, 0.0, 1.0);
   vec3 ramp = clamp(abs(fract(hsv.xxx + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
   return hsv.z * mix(vec3(1.0), ramp, hsv.y);
 }`;
@@ -385,12 +385,12 @@ float effectColorFresnel = effectEdge <= 0.0 ? 0.0 : pow(effectEdge, effectExpon
 float effectAlphaFresnel = effectEdge <= 0.0 ? 0.0 : pow(effectEdge, effectExponents.y);
 float effectWarp = texture2D(effectThird, vEffectUv).r * effectWarpIntensity;
 vec4 effectD = texture2D(effectDiffuse, vEffectUv + vec2(effectWarp));
-// Half-texel center offsets cancel to 0.5 + N.xy / size; view X/Z invert in the frontend frame.
+// Half-texel center offsets cancel to 0.5 + N.xy / size; view Y inverts in the frontend frame.
 vec2 effectSpecUv = ${
 	b.mode === 'simple'
 		? 'vec2(0.5) + effectNormal.xy * vec2(0.5, -0.5) / effectSpecSize'
 		: b.mode === 'simple-edge'
-			? 'vec2(0.5) - effectNormal.xy / effectSpecSize'
+			? 'vec2(0.5) + effectNormal.xy * vec2(1.0, -1.0) / effectSpecSize'
 			: 'vec2(0.5) + 0.5 * cross(effectNormal, effectView).yx'
 };
 vec3 effectSpec = texture2D(effectSecond, effectSpecUv).rgb;
@@ -405,7 +405,12 @@ effectRgb += effectLight * effectLight * (3.0 - 2.0 * effectLight) * effectEdgeL
 ${b.mode === 'edge' ? 'effectRgb = effectAddSaturation(effectRgb, effectSaturation);' : ''}`
 		: ''
 }
-diffuseColor.rgb *= max(effectRgb, vec3(0.0));
+vec3 effectLinear = max(effectRgb, vec3(0.0));
+float effectPeak = max(effectLinear.r, max(effectLinear.g, effectLinear.b));
+if (effectPeak > 0.85) {
+  effectLinear *= (0.85 + (effectPeak - 0.85) / (1.0 + (effectPeak - 0.85) * 1.1)) / effectPeak;
+}
+diffuseColor.rgb *= effectLinear;
 diffuseColor.a *= clamp(effectD.a * effectOpacity.z + effectSmoke * effectSmokeOpacity +
   mix(effectOpacity.x, effectOpacity.y, effectAlphaFresnel) + effectSpec.r * effectOpacity.w, 0.0, 1.0);`;
 		} else if (effect.base) {
@@ -532,6 +537,6 @@ ${declarations}`,
 		// Stock color_fragment remains AFTER the source core: only instance colour,
 		// picking/highlight adapters consume it, never the source COLOR_0 masks.
 	};
-	material.customProgramCacheKey = () => `furniture_effect_v1_${effect.family}_${effect.bubble?.mode ?? ''}_${needsUv1}_${!!noise}`;
+	material.customProgramCacheKey = () => `furniture_effect_v3_${effect.family}_${effect.bubble?.mode ?? ''}_${needsUv1}_${!!noise}`;
 	return material;
 }

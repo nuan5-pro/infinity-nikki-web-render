@@ -1,4 +1,4 @@
-import { MeshStandardMaterial, Texture, CubeTexture, SRGBColorSpace, NoColorSpace } from 'three';
+import { MeshStandardMaterial, ShaderLib, Texture, CubeTexture, SRGBColorSpace, NoColorSpace, type WebGLRenderer } from 'three';
 import { describe, expect, it } from 'vitest';
 import {
 	createNNClothPreviewMaterial,
@@ -46,7 +46,16 @@ describe('NNCloth lightweight layered preview', () => {
 		expect(material.alphaTest).toBe(0.333);
 		expect(material.transparent).toBe(false);
 		expect(material.depthWrite).toBe(true);
-		expect(material.customProgramCacheKey()).toMatch(/^nncloth-simple-2:/);
+		expect(material.customProgramCacheKey()).toMatch(/^nncloth-simple-3:/);
+
+		const shader = {
+			uniforms: {} as Record<string, { value: unknown }>,
+			vertexShader: ShaderLib.standard.vertexShader,
+			fragmentShader: ShaderLib.standard.fragmentShader,
+		};
+		material.onBeforeCompile(shader as never, {} as WebGLRenderer);
+		expect(shader.fragmentShader).toContain('diffuseColor.rgb*=0.78/(1.0+0.55*max(nnClothLuma-0.25,0.0));');
+		expect(shader.fragmentShader).toContain('material.specularColor*=0.45;');
 
 		let cloneDisposed = 0;
 		material.map?.addEventListener('dispose', () => cloneDisposed++);

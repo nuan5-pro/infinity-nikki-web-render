@@ -71,4 +71,16 @@ describe('authored foliage normals in standard previews', () => {
 		expect(ordinary.customProgramCacheKey()).not.toBe(foliage.customProgramCacheKey());
 		for (const material of [...inputs, ordinary, foliage]) material.dispose();
 	});
+
+	it('applies Jimenez AOMultiBounce on authored foliage vertex AO', () => {
+		const material = source(true);
+		material.userData.render.foliageAO = [0.2, 1.0];
+		applyFoliageNormals(material);
+		const fs = compile(material);
+		expect(fs).toContain('vec3 editorFoliageAoA = 2.0404 * diffuseColor.rgb - 0.3324;');
+		expect(fs).toContain('reflectedLight.indirectDiffuse *= editorFoliageMultiBounce;');
+		expect(fs).toContain('reflectedLight.indirectSpecular *= editorFoliageAO;');
+		expect(material.customProgramCacheKey()).toContain(':authored-foliage-normals-v3:vao');
+		material.dispose();
+	});
 });

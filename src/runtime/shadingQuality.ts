@@ -5,7 +5,7 @@ export type ShadingFamily = 'standard' | 'foliage' | 'surface' | 'layered';
 
 const configured = new WeakMap<Material, ShadingQuality>();
 
-// Reuse Three's material inputs, Lambert/Blinn-Phong and environment BRDF.
+// Reuse Three's material inputs, Lambert, single-scattering GGX and environment BRDF.
 // Colour, coverage and dye continue through the source material's shader.
 // Economy foliage also opts out of its source's surface details and emission.
 const lighting = /* glsl */ `
@@ -15,15 +15,8 @@ void editorDirectLight(const in IncidentLight directLight, const in vec3 geometr
   const in PhysicalMaterial material, inout ReflectedLight reflectedLight) {
   vec3 irradiance = saturate(dot(geometryNormal, directLight.direction)) * directLight.color;
   reflectedLight.directDiffuse += irradiance * BRDF_Lambert(material.diffuseContribution);
-  #ifdef EDITOR_SUPER_PERFORMANCE
-  if (material.metalness > 0.01) {
-  #endif
-    float shininess = clamp(2.0 / max(pow2(material.roughness), 0.015625) - 2.0, 0.0, 128.0);
-    reflectedLight.directSpecular += irradiance * BRDF_BlinnPhong(
-      directLight.direction, geometryViewDir, geometryNormal, material.specularColorBlended, shininess);
-  #ifdef EDITOR_SUPER_PERFORMANCE
-  }
-  #endif
+  reflectedLight.directSpecular += irradiance * BRDF_GGX(
+    directLight.direction, geometryViewDir, geometryNormal, material);
 }
 void editorIndirectLight(const in vec3 radiance, const in vec3 irradiance,
   const in vec3 clearcoatRadiance, const in vec3 geometryPosition, const in vec3 geometryNormal,
@@ -33,6 +26,28 @@ void editorIndirectLight(const in vec3 radiance, const in vec3 irradiance,
   if (material.metalness > 0.01)
     reflectedLight.indirectSpecular += material.metalness * radiance * EnvironmentBRDF(geometryNormal, geometryViewDir,
       material.specularColorBlended, material.specularF90, material.roughness);
+  #ifdef USE_LIGHT_PROBES
+  if (material.metalness < 0.99 && material.roughness < 0.92) {
+    float editorRoughSq = material.roughness * material.roughness;
+    vec3 editorShReflect = reflect(-geometryViewDir, geometryNormal);
+    vec3 editorShPeak = normalize(mix(geometryNormal, editorShReflect,
+      (1.0 - editorRoughSq) * (sqrt(max(1.0 - editorRoughSq, 0.0)) + editorRoughSq)));
+    vec3 editorShRadiance = max(getLightProbeIrradiance(lightProbe, editorShPeak), vec3(0.0)) * RECIPROCAL_PI;
+    #ifdef EDITOR_HAS_SKY_TINT
+    editorShRadiance *= editorEnvironmentSpecularTint;
+    #endif
+    float editorShLuma = dot(editorShRadiance, vec3(0.2126, 0.7152, 0.0722));
+    editorShRadiance = mix(editorShRadiance, vec3(editorShLuma), 0.45);
+    editorShRadiance = editorShRadiance * (0.75 / (1.0 + 0.70 * max3(editorShRadiance)));
+    float editorDotNV = saturate(dot(geometryNormal, geometryViewDir));
+    float editorSceneAO = 0.74 - 0.14 * material.roughness;
+    float editorSpecOcc = saturate(pow(editorDotNV + editorSceneAO, editorRoughSq + 0.10) - 1.0 + editorSceneAO);
+    float editorRoughFade = 1.0 - smoothstep(0.72, 0.92, material.roughness);
+    float editorDielectricWeight = (1.0 - material.metalness) * editorRoughFade * editorSpecOcc;
+    reflectedLight.indirectSpecular += editorDielectricWeight * editorShRadiance * EnvironmentBRDF(
+      geometryNormal, geometryViewDir, material.specularColorBlended, material.specularF90, material.roughness);
+  }
+  #endif
 }
 #undef RE_Direct
 #define RE_Direct editorDirectLight
@@ -48,7 +63,7 @@ export function applyShadingQuality<T extends Material>(
 	family: ShadingFamily,
 ): T {
 	if (!(material instanceof MeshStandardMaterial) || material instanceof MeshPhysicalMaterial ||
-		material.transparent) return material;
+		material.transparent || Boolean(material.userData.water) || Boolean(material.userData.jewel)) return material;
 	const previous = configured.get(material);
 	if (previous !== undefined) {
 		if (previous !== quality) throw new Error('Recreate the material to change shading quality');
@@ -77,7 +92,7 @@ export function applyShadingQuality<T extends Material>(
 			.replace('#include <lights_physical_pars_fragment>', `#include <lights_physical_pars_fragment>\n${lighting}`)
 			.replace('#include <lights_fragment_maps>', maps);
 	};
-	material.customProgramCacheKey = () => `${key}:shading-${quality}-${plainNormals ? 'flat' : 'normal'}-${family}-v4`;
+	material.customProgramCacheKey = () => `${key}:shading-${quality}-${plainNormals ? 'flat' : 'normal'}-${family}-v10`;
 	material.needsUpdate = true;
 	return material;
 }

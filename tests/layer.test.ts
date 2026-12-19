@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { Box3, BoxGeometry, Color, DataArrayTexture, Matrix4, MeshBasicMaterial, PerspectiveCamera, Scene, Vector3 } from 'three';
+import { Box3, BoxGeometry, Color, DataArrayTexture, Matrix4, MeshBasicMaterial, MeshDepthMaterial, MeshDistanceMaterial, MeshStandardMaterial, PerspectiveCamera, Scene, Texture, Vector3 } from 'three';
+import { castsFurnitureShadow, FurnitureBatch } from '../src/furniture/batch.js';
+import type { LoadedFurniture } from '../src/furniture/assetStore.js';
 import type { FurnitureModelConfig } from '../src/furniture/types.js';
 import type { RenderContext } from '../src/runtime/context.js';
 
@@ -529,4 +531,100 @@ it('sorts multi-instance transparent batches back-to-front during scene render w
 	expect(layer.getInstance('far')!.index).toBe(1);
 
 	layer.dispose();
+});
+
+it('excludes glass, translucent, water, and effect materials from casting shadows while preserving opaque/cutout slots on mixed batches', () => {
+	const opaque = new MeshStandardMaterial();
+	const cutout = new MeshStandardMaterial({ alphaTest: 0.33, map: new Texture() });
+	const transparent = new MeshStandardMaterial({ transparent: true, opacity: 0.5 });
+	const glass = new MeshStandardMaterial();
+	glass.userData.glass = { family: 'glass-stained-home-opaque' };
+	const water = new MeshStandardMaterial();
+	water.userData.water = { family: 'single-layer-water' };
+	const foam = new MeshStandardMaterial();
+	foam.userData.foam = { family: 'int-foam-v01' };
+	const dome = new MeshStandardMaterial();
+	dome.userData.animalSimpleTrans = { family: 'animal-simple-trans' };
+	const jewelOpaque = new MeshStandardMaterial();
+	jewelOpaque.userData.jewel = { family: 'jewel', blend: 'opaque' };
+	const jewelTrans = new MeshStandardMaterial();
+	jewelTrans.userData.jewel = { family: 'blue-crystal-translucent', blend: 'translucent' };
+	const blendTranslucent = new MeshStandardMaterial();
+	blendTranslucent.userData.render = { blend: 'translucent' };
+
+	expect(castsFurnitureShadow(opaque)).toBe(true);
+	expect(castsFurnitureShadow(cutout)).toBe(true);
+	expect(castsFurnitureShadow(jewelOpaque)).toBe(true);
+	for (const nonCaster of [transparent, glass, water, foam, dome, jewelTrans, blendTranslucent]) {
+		expect(castsFurnitureShadow(nonCaster)).toBe(false);
+	}
+
+	const geometry = new BoxGeometry();
+	geometry.computeBoundingBox();
+	const makeBatch = (mats: MeshStandardMaterial | MeshStandardMaterial[], id: number) =>
+		new FurnitureBatch({
+			config: { id, componentCount: 1, customData: [0], colorings: {}, meshes: [] },
+			data: {
+				geometry,
+				mergedMaterial: mats,
+				plainMaterials: Array.isArray(mats) ? mats : [mats],
+				boundingBox: geometry.boundingBox as Box3,
+			},
+			dispose() {},
+		} as unknown as LoadedFurniture, 8, 4096);
+
+	const pureGlassBatch = makeBatch([glass, water], 10);
+	const mixedBatch = makeBatch([opaque, glass, cutout], 11);
+	const paperTex = new DataArrayTexture(new Uint8Array(4), 1, 1, 1);
+	paperTex.userData.paperLayer = 'raw';
+	const paperOpaque = new MeshStandardMaterial({ map: paperTex });
+	paperOpaque.userData.textureInputs = { D: { paperLayer: 'raw' } };
+	const mixedPaperBatch = makeBatch([paperOpaque, glass], 12);
+	const camera = new PerspectiveCamera();
+
+	try {
+		expect(pureGlassBatch.mesh.castShadow).toBe(false);
+		expect(pureGlassBatch.mesh.customDepthMaterial).toBeUndefined();
+		expect(pureGlassBatch.mesh.customDistanceMaterial).toBeUndefined();
+
+		expect(mixedBatch.mesh.castShadow).toBe(true);
+		const depth = mixedBatch.mesh.customDepthMaterial as MeshDepthMaterial;
+		const dist = mixedBatch.mesh.customDistanceMaterial as MeshDistanceMaterial;
+		expect(depth).toBeInstanceOf(MeshDepthMaterial);
+		expect(dist).toBeInstanceOf(MeshDistanceMaterial);
+
+		for (const active of [depth, dist]) {
+			Reflect.apply(mixedBatch.mesh.onBeforeShadow, mixedBatch.mesh, [{}, mixedBatch.mesh, camera, camera, geometry, active, { materialIndex: 0 }]);
+			expect(active.alphaTest).toBe(0);
+			expect(active.map).toBeNull();
+
+			Reflect.apply(mixedBatch.mesh.onBeforeShadow, mixedBatch.mesh, [{}, mixedBatch.mesh, camera, camera, geometry, active, { materialIndex: 1 }]);
+			expect(active.alphaTest).toBe(2);
+			expect(active.map).toBeNull();
+			expect(active.alphaMap).toBeNull();
+
+			Reflect.apply(mixedBatch.mesh.onBeforeShadow, mixedBatch.mesh, [{}, mixedBatch.mesh, camera, camera, geometry, active, { materialIndex: 2 }]);
+			expect(active.alphaTest).toBe(0.33);
+			expect(active.map).toBe(cutout.map);
+		}
+
+		expect(mixedPaperBatch.mesh.castShadow).toBe(true);
+		const paperDepth = mixedPaperBatch.mesh.customDepthMaterial as MeshDepthMaterial;
+		Reflect.apply(mixedPaperBatch.mesh.onBeforeShadow, mixedPaperBatch.mesh, [{}, mixedPaperBatch.mesh, camera, camera, geometry, paperDepth, { materialIndex: 1 }]);
+		expect(paperDepth.alphaTest).toBe(2);
+		expect(paperDepth.map).toBeNull();
+		Reflect.apply(mixedPaperBatch.mesh.onBeforeShadow, mixedPaperBatch.mesh, [{}, mixedPaperBatch.mesh, camera, camera, geometry, paperDepth, { materialIndex: 0 }]);
+		expect(paperDepth.alphaTest).toBe(0);
+		expect(paperDepth.map).toBe(paperTex);
+	} finally {
+		pureGlassBatch.dispose();
+		mixedBatch.dispose();
+		mixedPaperBatch.dispose();
+		geometry.dispose();
+		cutout.map!.dispose();
+		paperTex.dispose();
+		for (const mat of [opaque, cutout, transparent, glass, water, foam, dome, jewelOpaque, jewelTrans, blendTranslucent, paperOpaque]) {
+			mat.dispose();
+		}
+	}
 });

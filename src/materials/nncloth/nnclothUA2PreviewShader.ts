@@ -211,11 +211,15 @@ mat3 ua2Frame(vec3 n) {
   vec3 t=cross(dy,n)*ux.x+cross(n,dx)*uy.x;
   vec3 b=cross(dy,n)*ux.y+cross(n,dx)*uy.y;
   float magnitude=max(dot(t,t),dot(b,b));
+  mat3 frame=mat3(1.0);
   if(magnitude<.00000001) {
     t=normalize(cross(abs(n.z)<.9?vec3(0,0,1):vec3(0,1,0),n));
-    return mat3(t,cross(n,t),n);
+    frame=mat3(t,cross(n,t),n);
+  } else {
+    float invMag=inversesqrt(magnitude);
+    frame=mat3(t*invMag,b*invMag,n);
   }
-  return mat3(t*inversesqrt(magnitude),b*inversesqrt(magnitude),n);
+  return frame;
 }
 `;
 

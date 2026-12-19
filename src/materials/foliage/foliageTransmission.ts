@@ -97,7 +97,7 @@ vec3 foliageDirectTransmission(vec3 lightColor, vec3 L, vec3 N, vec3 V) {
   float cosTheta=clamp(-dot(V,L),0.0,1.0);
   float a2=0.36;
   float d=(cosTheta*a2-cosTheta)*cosTheta+1.0;
-  float scatter=a2/(PI*d*d);
+  float scatter=min(a2/(PI*d*d),0.48)*0.65;
   return lightColor*wrapNoL*scatter*foliageTransmission;
 }`);
 		// All three consumers use the selected source D sample here, before their
@@ -136,8 +136,8 @@ ${begin}`)
 #if defined(USE_ENVMAP) && defined(ENVMAP_TYPE_CUBE_UV)
 foliageBackIrradiance += getIBLIrradiance(-geometryNormal);
 #endif
-reflectedLight.indirectDiffuse += max(foliageBackIrradiance,vec3(0.0))*foliageTransmission*RECIPROCAL_PI;`);
+reflectedLight.indirectDiffuse += max(foliageBackIrradiance,vec3(0.0))*foliageTransmission*(0.28*RECIPROCAL_PI);`);
 	};
-	material.customProgramCacheKey = () => `${key}:foliage-transmission-v4:${transmission.model}:${maskChannel}:${!!transmission.mask}:${!!transmission.albedo}:${transmission.baseColorInfluence === 0}:${!!vertex}:${!!cycle}`;
+	material.customProgramCacheKey = () => `${key}:foliage-transmission-v7:${transmission.model}:${maskChannel}:${!!transmission.mask}:${!!transmission.albedo}:${transmission.baseColorInfluence === 0}:${!!vertex}:${!!cycle}`;
 	return material;
 }
