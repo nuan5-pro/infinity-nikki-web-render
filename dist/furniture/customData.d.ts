@@ -1,0 +1,30 @@
+import { DataTexture } from 'three';
+export type PaperCustomData = readonly number[] | Uint32Array;
+export declare function validatePaperCustomData(values: PaperCustomData, components: number): void;
+export declare function hbcLayer(raw: number, floorIndex: number, isWall: number, depth: number): number;
+export declare class CustomDataBuffer {
+    readonly stride: number;
+    readonly capacity: number;
+    version: number;
+    private readonly data;
+    private readonly defaults;
+    private readonly texWidth;
+    private readonly texHeight;
+    private _texture;
+    private readonly dirty;
+    private disposed;
+    constructor(defaults: PaperCustomData, capacity: number, maxTextureSize: number);
+    get texture(): DataTexture;
+    set(slot: number, values?: PaperCustomData): boolean;
+    copySlot(from: number, to: number): void;
+    copySlotTo(from: number, target: CustomDataBuffer, to: number): void;
+    copySlotUncheckedTo(from: number, target: CustomDataBuffer, to: number): boolean;
+    bumpVersion(): void;
+    copyTo(target: CustomDataBuffer, count: number): void;
+    flush(): boolean;
+    get rawWords(): Uint32Array;
+    dispose(): void;
+    private assertSlot;
+}
+export declare const paperCustomDataVertex = "\nattribute highp float nuanSourceMesh;\nuniform highp usampler2D nuanCustomData;\nuniform highp int nuanCustomDataStride;\nout highp vec4 nuanPaperCustomDataBytes;\nhighp uint nuanPaperCustomData;\nhighp vec4 nuanEncodePaperCustomData(highp uint value) {\n  return vec4(uvec4(value, value >> 8u, value >> 16u, value >> 24u) & uvec4(255u));\n}\nhighp uint nuanReadPaperCustomData() {\n  highp int word = gl_InstanceID * nuanCustomDataStride + int(nuanSourceMesh);\n  highp int pixel = word / 4;\n  highp int width = textureSize(nuanCustomData, 0).x;\n  highp uvec4 packed = texelFetch(nuanCustomData, ivec2(pixel % width, pixel / width), 0);\n  return packed[word % 4];\n}\n";
+export declare const paperCustomDataFragment = "\nin highp vec4 nuanPaperCustomDataBytes;\nuniform vec2 nuanTintDyeParams;\nhighp uint nuanPaperCustomData;\nhighp uint nuanDecodePaperCustomData(highp vec4 value) {\n  highp uvec4 bytes = uvec4(round(value));\n  return bytes.x | (bytes.y << 8u) | (bytes.z << 16u) | (bytes.w << 24u);\n}\nfloat nuanHBCLayer(vec2 parameters, int depth) {\n  float tens = float(nuanPaperCustomData % 100u) / 10.0;\n  float ones = float(nuanPaperCustomData % 10u);\n  return clamp(roundEven(parameters.x + tens + (ones - tens) * parameters.y), 0.0, float(depth - 1));\n}\n";

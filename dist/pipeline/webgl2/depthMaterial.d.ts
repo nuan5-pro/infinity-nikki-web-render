@@ -1,0 +1,31 @@
+import { DataTexture, RawShaderMaterial, type BufferGeometry, type Material, type Texture, type WebGLRenderer } from 'three';
+import type { CustomDataBuffer } from '../../furniture/customData.js';
+import { type CompiledMaterialMeta, type TierBinding, type WebGl2DepthMaterialOptions } from '../types.js';
+import { type DepthShaderMode } from './hostShaders.js';
+export declare function getFallbackCompMatsTexture(): DataTexture;
+export declare function getComponentMatsTexture(geometry: BufferGeometry): DataTexture | null;
+export declare class CompiledDepthMaterial extends RawShaderMaterial {
+    readonly isCompiledDepthMaterial = true;
+    private programKey;
+    private activeMode;
+    private activeSourceKey;
+    private usesCustomData;
+    private hasActiveVertexCode;
+    private usesCompMats;
+    private activeSlotTextures;
+    private hasSeededSlotTextures;
+    private readonly rehydratingLeases;
+    constructor(mode: DepthShaderMode, cacheKey: string, kernelCode: string | undefined, binding: TierBinding | null, slotTextures: readonly Texture[], hasCustomData: boolean, renderer?: WebGLRenderer, vertexCode?: string | null, featureFlags?: number);
+    attachEnvUniforms(renderer?: WebGLRenderer): void;
+    setClipMode(mode: 0 | 1 | 2): void;
+    bindCustomData(buffer: CustomDataBuffer): void;
+    syncGeometry(geometry: BufferGeometry, isInstanced: boolean, hasInstanceColor?: boolean): void;
+    private syncWarpUniforms;
+    applySlot(meta: CompiledMaterialMeta | null, castsShadow: boolean, geometry: BufferGeometry, isInstanced: boolean, renderer?: WebGLRenderer): void;
+    guardSlotTexturesForRender(renderer: WebGLRenderer): void;
+    onBeforeRender: (renderer: WebGLRenderer, scene: Parameters<Material["onBeforeRender"]>[1], _camera?: Parameters<Material["onBeforeRender"]>[2], geometry?: BufferGeometry) => void;
+    dispose(): void;
+}
+export declare function createCompiledDepthMaterial(binding: TierBinding, options: WebGl2DepthMaterialOptions, renderer?: WebGLRenderer): CompiledDepthMaterial | null;
+export declare function createOpaqueCompiledDepthMaterial(renderer?: WebGLRenderer): CompiledDepthMaterial;
+export declare function bindCompiledDepthCustomData(material: Material | undefined, buffer: CustomDataBuffer): void;
