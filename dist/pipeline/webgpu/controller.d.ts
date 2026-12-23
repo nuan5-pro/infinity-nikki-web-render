@@ -18,6 +18,7 @@ export interface WebGpuBackendController extends WebGpuPipeline {
     setHomeGrass(payload: HomeGrassPayload | null): void;
     setHdrPostHook(hook: WebGpuHdrPostHook | null): void;
     setSessionSalt(salt: number): void;
+    setInteractiveDrag(active: boolean): void;
     prepareObject(root: Object3D, stale?: () => boolean, onProgress?: (completed: number, total: number) => void): Promise<boolean>;
     renderFrame(camera: Camera, env?: FrameEnvSnapshot): void;
     invalidateShadow(options?: {

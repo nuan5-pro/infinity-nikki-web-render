@@ -53,6 +53,7 @@ export declare function createFurnitureLayer(context: RenderContext, options: Fu
     setLampStateOverride(mode: LampStateOverrideMode): void;
     getLampStateOverride(): LampStateOverrideMode;
     setVfxSuspended(suspended: boolean): void;
+    setDraggedIds(ids: Iterable<string> | null): void;
     remove(ids: readonly string[]): void;
     setTiers(selection: FurnitureAssetSelection, task?: FurnitureTask): Promise<void>;
     getSharedAssets(): FurnitureSharedAssets | null;

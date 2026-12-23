@@ -349,6 +349,7 @@ export interface FrameTaaContext {
     readonly historyValid: boolean;
     readonly converged?: boolean;
     readonly convergedFrames: number;
+    readonly preserveResources?: boolean;
     readonly currUnjitteredViewProj: Float32Array;
     readonly prevUnjitteredViewProj: Float32Array;
 }
@@ -538,6 +539,7 @@ export interface WebGpuRenderer {
     setHomeGrass(payload: HomeGrassPayload | null): void;
     setHdrPostHook(hook: WebGpuHdrPostHook | null): void;
     setSessionSalt(salt: number): void;
+    setInteractiveDrag(active: boolean): void;
     setSize(width: number, height: number, pixelRatio?: number): void;
     setEnvironment(partial: Partial<EnvironmentState>): void;
     setPostProcess(partial: Partial<PostProcessSettings>): void;

@@ -356,4 +356,5 @@ export interface WebGpuPipeline extends RenderPipelineBase {
     setHomeGrass?(payload: HomeGrassPayload | null): void;
     setLocalLighting?(tier: LocalLightingTier): void;
     setLocalLights?(lights: readonly WorldLocalLight[]): void;
+    setInteractiveDrag?(active: boolean): void;
 }
