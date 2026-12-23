@@ -1,8 +1,8 @@
-import { Group, Matrix4, type Box3, type Camera, type Intersection, type Raycaster } from 'three';
+import { Group, Matrix4, type Box3, type Camera, type InstancedMesh, type Intersection, type Raycaster } from 'three';
 import type { RenderContext } from '../runtime/context.js';
 import { FurnitureAssetCache, type FurnitureDisplayOptions } from './assetStore.js';
 import { type PaperCustomData } from './customData.js';
-import type { FurnitureAssetSelection, FurnitureDB, FurnitureLampSpec, FurnitureModelConfig, MaterialAssetProfile, ModelAssetProfile } from './types.js';
+import type { FurnitureAssetSelection, FurnitureDB, FurnitureLampSpec, FurnitureModelConfig, FurnitureSplinePoint, MaterialAssetProfile, ModelAssetProfile } from './types.js';
 import type { ActiveBatchView, LampStateOverrideMode, ProgramRegistry, WorldLocalLight } from '../pipeline/types.js';
 export interface FurnitureInstance {
     id: string;
@@ -10,6 +10,7 @@ export interface FurnitureInstance {
     matrix: Matrix4;
     customData?: PaperCustomData;
     state?: number;
+    splinePoints?: readonly FurnitureSplinePoint[];
 }
 export interface FurnitureTask {
     signal?: AbortSignal;
@@ -42,6 +43,7 @@ export declare function createFurnitureLayer(context: RenderContext, options: Fu
         id: string;
         matrix: Matrix4;
     }[]): void;
+    updateSplinePoints(id: string, splinePoints: readonly FurnitureSplinePoint[], matrix?: Matrix4): boolean;
     updateDyes(items: readonly {
         id: string;
         values: PaperCustomData;
@@ -50,6 +52,7 @@ export declare function createFurnitureLayer(context: RenderContext, options: Fu
     setInstanceState(id: string, nextState: number | undefined): boolean;
     setLampStateOverride(mode: LampStateOverrideMode): void;
     getLampStateOverride(): LampStateOverrideMode;
+    setVfxSuspended(suspended: boolean): void;
     remove(ids: readonly string[]): void;
     setTiers(selection: FurnitureAssetSelection, task?: FurnitureTask): Promise<void>;
     getSharedAssets(): FurnitureSharedAssets | null;
@@ -65,7 +68,8 @@ export declare function createFurnitureLayer(context: RenderContext, options: Fu
         materials: number;
     };
     clearUnused(): void;
-    readonly batches: Map<number, import("three").InstancedMesh<import("three").BufferGeometry<import("three").NormalBufferAttributes, import("three").BufferGeometryEventMap>, import("three").Material | import("three").Material[], import("three").InstancedMeshEventMap>>;
+    readonly batches: Map<number, InstancedMesh<import("three").BufferGeometry<import("three").NormalBufferAttributes, import("three").BufferGeometryEventMap>, import("three").Material | import("three").Material[], import("three").InstancedMeshEventMap>>;
+    getSplineMeshes(): ReadonlyMap<string, InstancedMesh>;
     getCompiledPack(): ProgramRegistry | null;
     prepareForWebGl2(stale?: () => boolean, onProgress?: (completed: number, total: number, phase: "network" | "shaders" | "shadows") => void): Promise<boolean>;
     getActiveBatches(): ReadonlyMap<number, ActiveBatchView>;
@@ -77,11 +81,12 @@ export declare function createFurnitureLayer(context: RenderContext, options: Fu
     getConfig(id: number): FurnitureModelConfig | undefined;
     getBatchInstances(id: number): readonly string[];
     getInstance(id: string): {
-        mesh: import("three").InstancedMesh<import("three").BufferGeometry<import("three").NormalBufferAttributes, import("three").BufferGeometryEventMap>, import("three").Material | import("three").Material[], import("three").InstancedMeshEventMap>;
+        mesh: InstancedMesh<import("three").BufferGeometry<import("three").NormalBufferAttributes, import("three").BufferGeometryEventMap>, import("three").Material | import("three").Material[], import("three").InstancedMeshEventMap>;
         index: number;
     } | undefined;
     pick(raycaster: Raycaster): Array<Intersection & {
         id: string;
+        instanceMesh?: InstancedMesh;
     }>;
     dispose(): void;
 };

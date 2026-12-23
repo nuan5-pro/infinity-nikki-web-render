@@ -2,6 +2,7 @@ export declare const MODEL_ASSET_PROFILES: readonly ["lite", "full"];
 export type ModelAssetProfile = (typeof MODEL_ASSET_PROFILES)[number];
 export declare const MATERIAL_ASSET_PROFILES: readonly ["low", "lite", "full"];
 export type MaterialAssetProfile = (typeof MATERIAL_ASSET_PROFILES)[number];
+export type FurnitureSplinePoint = readonly [number, number, number];
 export type { ActiveBatchView, BackendKind, LampStateOverrideMode, LocalLightingTier, ProgramPack, ProgramQuality, ProgramRegistry, TierBinding, } from '../pipeline/types.js';
 export interface FurnitureAsset {
     path: string;
