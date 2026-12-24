@@ -218,6 +218,7 @@ export interface GpuGeometryEntry {
     compMatsWarpSeed0?: number;
     compMatsWarpSeed1?: number;
     hasVertexWarp?: boolean;
+    hasComponentScale?: boolean;
     vertexCount: number;
     indexBuffer: GPUBuffer | null;
     indexFormat: GPUIndexFormat | null;

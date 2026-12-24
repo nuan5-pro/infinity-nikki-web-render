@@ -15,7 +15,7 @@ export interface FurniturePackedResource {
     sha256: string;
 }
 export interface FurnitureTextureResource {
-    mimeType: 'image/webp' | 'image/png' | 'image/jpeg' | 'image/vnd.radiance' | 'application/x-rgba16f';
+    mimeType: 'image/webp' | 'image/png' | 'image/jpeg' | 'image/vnd.radiance' | 'application/x-rgba16f' | 'application/x-rgba16f-cube';
     full?: FurniturePackedResource;
     lite?: FurniturePackedResource;
     low?: FurniturePackedResource;
@@ -68,6 +68,7 @@ export interface FurnitureAssetSelection {
 export type PaperColorings = Record<string, Record<string, Array<[number, number]>>>;
 export interface FurnitureMeshConfig {
     sourceIndex: number;
+    scaleRule?: number;
     rotation: {
         x: number;
         y: number;
@@ -121,6 +122,8 @@ export interface FurnitureLampSpec {
 }
 export interface FurnitureModelConfig {
     id: number;
+    directScale?: boolean;
+    scaleBasis?: number[][];
     componentCount: number;
     customData: number[];
     colorings: PaperColorings;
@@ -151,14 +154,17 @@ export interface FurnitureDB {
     textures: Record<string, FurnitureTextureResource>;
     rawResources: Record<string, FurniturePackedResource>;
     bundles: Record<string, number>;
-    programs?: readonly [FurnitureAsset, FurnitureAsset, FurnitureAsset, FurnitureAsset];
+    programs?: readonly [FurnitureAsset, FurnitureAsset] | readonly [FurnitureAsset, FurnitureAsset, FurnitureAsset, FurnitureAsset];
     furniture: Array<{
         id: number;
+        axis?: number;
+        basis?: number[][];
         componentCount: number;
         customData: number[];
         colorings: PaperColorings;
         meshes: Array<{
             sourceIndex: number;
+            k?: number;
             models: FurnitureMeshConfig['models'];
             slots: string[];
             rotation?: number[];

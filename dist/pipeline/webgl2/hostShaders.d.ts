@@ -25,6 +25,7 @@ export interface DepthShaderBuildInput {
     readonly vertexCode?: string | null;
     readonly featureFlags?: number;
 }
+export declare const GLSL_INSTANCE_MATRIX: string;
 export declare function buildWebGl2SurfaceShaders(input: SurfaceShaderBuildInput): WebGl2ShaderPair;
 export declare function buildWebGl2DepthShaders(input: DepthShaderBuildInput): WebGl2ShaderPair;
 export declare function composeGlsl300Source(source: string, defines?: Record<string, unknown>): string;

@@ -4,6 +4,8 @@ export declare function validatePaperCustomData(values: PaperCustomData, compone
 export declare function hbcLayer(raw: number, floorIndex: number, isWall: number, depth: number): number;
 export declare class CustomDataBuffer {
     readonly stride: number;
+    readonly dyeStride: number;
+    private readonly floats;
     readonly capacity: number;
     version: number;
     private readonly data;
@@ -13,7 +15,8 @@ export declare class CustomDataBuffer {
     private _texture;
     private readonly dirty;
     private disposed;
-    constructor(defaults: PaperCustomData, capacity: number, maxTextureSize: number);
+    constructor(defaults: PaperCustomData, capacity: number, maxTextureSize: number, componentScale?: boolean);
+    setTransform(slot: number, component: number, elements: readonly number[]): void;
     get texture(): DataTexture;
     set(slot: number, values?: PaperCustomData): boolean;
     copySlot(from: number, to: number): void;
