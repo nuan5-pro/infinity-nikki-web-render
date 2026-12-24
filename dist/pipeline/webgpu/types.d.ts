@@ -202,6 +202,8 @@ export interface GpuGeometryEntry {
     id?: number;
     coreBuffer: GPUBuffer;
     auxBuffer: GPUBuffer;
+    uv45Buffer?: GPUBuffer;
+    uv67Buffer?: GPUBuffer;
     hasAux: boolean;
     compMatsBuffer: GPUBuffer;
     hasCompMats: boolean;

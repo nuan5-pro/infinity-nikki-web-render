@@ -6,6 +6,7 @@ import { buildComponentMatrices, computeComponentMatrix, GLTF_FROM_NATIVE_CM, no
 import { type GeometryProcessing } from './geometryProcessor.js';
 export { buildComponentMatrices, computeComponentMatrix, GLTF_FROM_NATIVE_CM, normalizeGeometryAttributes, };
 export declare function reconstructVertexColor(geometry: BufferGeometry): boolean;
+export declare function restoreGltfUvs(geometry: BufferGeometry): void;
 export declare function restoreNativeUvChannels(geometry: BufferGeometry): boolean;
 export interface PreparedBucketTemplate {
     readonly slotId: string;
